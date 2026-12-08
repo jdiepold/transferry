@@ -1,0 +1,16 @@
+[package]
+name = "transferry-testkit"
+description = "Conformance suite every Transferry backend must pass"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+transferry-core.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[lints]
+workspace = true

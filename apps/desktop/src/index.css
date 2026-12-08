@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color-scheme: light dark;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  @apply bg-white text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100;
+  /* Feels like a native app instead of a web page. */
+  user-select: none;
+  cursor: default;
+}
+
+input {
+  user-select: text;
+}
