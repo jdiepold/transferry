@@ -63,7 +63,9 @@ export function ConnectForm({ onConnected }: Props) {
           />
         ) : (
           error && (
-            <p className="rounded-md bg-red-500/10 p-3 text-sm text-red-600 dark:text-red-400">{error.message}</p>
+            <p className="rounded-md bg-red-500/10 p-3 text-sm wrap-anywhere text-red-600 dark:text-red-400">
+              {error.message}
+            </p>
           )
         )}
 
@@ -135,7 +137,7 @@ function ChangedHostKeyPrompt({
       </p>
       <dl className="space-y-1 text-xs">
         <dt className="font-medium text-neutral-600 dark:text-neutral-400">Trusted key</dt>
-        <dd className="select-text">{error.trustedAt}</dd>
+        <dd className="wrap-anywhere select-text">{error.trustedAt}</dd>
         <dt className="font-medium text-neutral-600 dark:text-neutral-400">New key fingerprint</dt>
         <dd className="break-all font-mono select-text">{error.fingerprint}</dd>
       </dl>
