@@ -15,11 +15,12 @@ path = "src/main.rs"
 [dependencies]
 transferry-core.workspace = true
 transferry-sftp.workspace = true
+transferry-transfer.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 percent-encoding = "2"
 rpassword.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs", "io-util", "io-std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 url.workspace = true
 
 [lints]

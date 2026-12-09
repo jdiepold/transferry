@@ -1,6 +1,6 @@
 [package]
 name = "transferry-testkit"
-description = "Conformance suite every Transferry backend must pass"
+description = "Conformance suite and in-memory backend for testing Transferry crates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,11 @@ publish = false
 
 [dependencies]
 transferry-core.workspace = true
+async-trait.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

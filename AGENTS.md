@@ -8,7 +8,10 @@ Tauri 2 desktop app (React + TypeScript + Tailwind) and a CLI.
 - `crates/transferry-core/` — `Backend` trait, `RemotePath`, `Entry`/`Metadata`, `Error`, `Capabilities`. No protocol
   code here.
 - `crates/transferry-<protocol>/` — one crate per protocol implementing `Backend`.
-- `crates/transferry-testkit/` — conformance suite every backend runs against a real server.
+- `crates/transferry-testkit/` — conformance suite every backend runs against a real server, plus `MemoryBackend` for
+  testing code above the protocol layer without a server.
+- `crates/transferry-transfer/` — transfer queue per connection (concurrency, progress events, cancel, resume). Only
+  talks to `Backend`.
 - `apps/cli/` — `transferry` binary.
 - `apps/desktop/` — Tauri app. Rust commands in `src-tauri/src/`, React UI in `src/`.
 - `docker/compose.yml` — test servers. `docs/adr/` — architecture decision records.

@@ -5122,6 +5122,7 @@ dependencies = [
  "tokio",
  "transferry-core",
  "transferry-sftp",
+ "transferry-transfer",
  "url",
 ]
 
@@ -5165,8 +5166,21 @@ dependencies = [
 name = "transferry-testkit"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "tokio",
  "transferry-core",
+]
+
+[[package]]
+name = "transferry-transfer"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "tokio",
+ "tokio-util",
+ "transferry-core",
+ "transferry-testkit",
 ]
 
 [[package]]

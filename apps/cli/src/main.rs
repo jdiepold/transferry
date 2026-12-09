@@ -1,11 +1,12 @@
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use tokio::io::AsyncWriteExt;
-use transferry_core::{Backend, EntryKind, Error, RemotePath, WriteMode};
+use transferry_core::{Backend, EntryKind, Error, RemotePath};
 use transferry_sftp::{Auth, SftpBackend, SftpConfig};
+use transferry_transfer::{OnConflict, Transfer, TransferEvent, Transfers};
 use url::Url;
 
 /// Transfer files over SFTP from the command line.
@@ -25,9 +26,21 @@ enum Command {
     /// List a remote directory, e.g. `transferry ls sftp://user@host/var/www`.
     Ls { url: String },
     /// Download a remote file.
-    Get { url: String, local: Option<PathBuf> },
+    Get {
+        url: String,
+        local: Option<PathBuf>,
+        /// Resume a partial download instead of starting over.
+        #[arg(short = 'c', long = "continue")]
+        resume: bool,
+    },
     /// Upload a local file.
-    Put { local: PathBuf, url: String },
+    Put {
+        local: PathBuf,
+        url: String,
+        /// Resume a partial upload instead of starting over.
+        #[arg(short = 'c', long = "continue")]
+        resume: bool,
+    },
 }
 
 #[tokio::main]
@@ -47,30 +60,100 @@ async fn main() -> Result<()> {
             }
             backend.close().await?;
         }
-        Command::Get { url, local } => {
-            let (backend, path) = connect(url, &cli).await?;
+        Command::Get { url, local, resume } => {
+            let (backend, remote) = connect(url, &cli).await?;
             let local = match local {
                 Some(local) => local.clone(),
-                None => PathBuf::from(path.file_name().context("the URL must point to a file")?),
+                None => PathBuf::from(remote.file_name().context("the URL must point to a file")?),
             };
-            let mut reader = backend.open_read(&path, 0).await?;
-            let mut file = tokio::fs::File::create(&local).await?;
-            let bytes = tokio::io::copy(&mut reader, &mut file).await?;
-            file.flush().await?;
-            println!("{path} -> {} ({bytes} bytes)", local.display());
-            backend.close().await?;
+            let label = format!("{remote} -> {}", local.display());
+            transfer(backend, Transfer::Download { remote, local }, *resume, &label).await?;
         }
-        Command::Put { local, url } => {
-            let (backend, path) = connect(url, &cli).await?;
-            let mut file = tokio::fs::File::open(local).await?;
-            let mut writer = backend.open_write(&path, WriteMode::Overwrite).await?;
-            let bytes = tokio::io::copy(&mut file, &mut writer).await?;
-            writer.shutdown().await?;
-            println!("{} -> {path} ({bytes} bytes)", local.display());
-            backend.close().await?;
+        Command::Put { local, url, resume } => {
+            let (backend, remote) = connect(url, &cli).await?;
+            let label = format!("{} -> {remote}", local.display());
+            let upload = Transfer::Upload {
+                local: local.clone(),
+                remote,
+            };
+            transfer(backend, upload, *resume, &label).await?;
         }
     }
     Ok(())
+}
+
+async fn transfer(backend: SftpBackend, transfer: Transfer, resume: bool, label: &str) -> Result<()> {
+    let backend: Arc<dyn Backend> = Arc::new(backend);
+    let (transfers, mut events) = Transfers::new(backend.clone(), 1);
+    let on_conflict = if resume {
+        OnConflict::Resume
+    } else {
+        OnConflict::Overwrite
+    };
+    transfers.enqueue(transfer, on_conflict);
+
+    let show_progress = std::io::stderr().is_terminal();
+    let result = loop {
+        let Some(event) = events.recv().await else {
+            bail!("the transfer stopped unexpectedly");
+        };
+        match event {
+            TransferEvent::Started { offset, total, .. }
+            | TransferEvent::Progress {
+                transferred: offset,
+                total,
+                ..
+            } => {
+                if show_progress {
+                    eprint!("\r{label}  {}", progress(offset, total));
+                }
+            }
+            TransferEvent::Finished { transferred, .. } => {
+                if show_progress {
+                    eprint!("\r\x1b[2K");
+                }
+                println!("{label} ({transferred} bytes)");
+                break Ok(());
+            }
+            TransferEvent::Skipped { .. } => break Ok(()),
+            TransferEvent::Failed { error, .. } => {
+                if show_progress {
+                    eprintln!();
+                }
+                break Err(error.into());
+            }
+            TransferEvent::Cancelled { .. } => break Err(anyhow::anyhow!("the transfer was cancelled")),
+        }
+    };
+    backend.close().await?;
+    result
+}
+
+fn progress(transferred: u64, total: Option<u64>) -> String {
+    match total {
+        Some(total) if total > 0 => format!(
+            "{:>3}%  {} / {}",
+            transferred * 100 / total,
+            human_size(transferred),
+            human_size(total)
+        ),
+        _ => human_size(transferred),
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
 }
 
 async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
