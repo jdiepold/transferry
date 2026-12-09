@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api, type CommandError, type ConnectRequest, isCommandError, type Session } from "../lib/api";
 
 interface Props {
@@ -49,9 +49,16 @@ export function ConnectForm({ onConnected }: Props) {
         <Input label="Password" type="password" autoComplete="current-password" {...field("password")} />
 
         {error?.kind === "unknown_host_key" ? (
-          <HostKeyPrompt
+          <UnknownHostPrompt
             error={error}
             onTrust={() => void connect({ ...form, trustedFingerprint: error.fingerprint })}
+            onCancel={() => setError(null)}
+          />
+        ) : error?.kind === "host_key_changed" ? (
+          <ChangedHostKeyPrompt
+            host={form.host}
+            error={error}
+            onReplace={() => void connect({ ...form, replaceFingerprint: error.fingerprint })}
             onCancel={() => setError(null)}
           />
         ) : (
@@ -72,7 +79,7 @@ export function ConnectForm({ onConnected }: Props) {
   );
 }
 
-function HostKeyPrompt({
+function UnknownHostPrompt({
   error,
   onTrust,
   onCancel,
@@ -98,6 +105,55 @@ function HostKeyPrompt({
           className="rounded-md bg-amber-600 px-3 py-1 text-white hover:bg-amber-700"
         >
           Trust and connect
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ChangedHostKeyPrompt({
+  host,
+  error,
+  onReplace,
+  onCancel,
+}: {
+  host: string;
+  error: CommandError;
+  onReplace: () => void;
+  onCancel: () => void;
+}) {
+  // Cancel is the safe choice, so it gets the focus and Enter cannot replace the key by accident.
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => cancelRef.current?.focus(), []);
+
+  return (
+    <div role="alert" className="space-y-2 rounded-md border border-red-500/40 bg-red-500/10 p-3 text-sm">
+      <p className="font-medium text-red-700 dark:text-red-400">The server's identity has changed</p>
+      <p className="text-neutral-700 dark:text-neutral-300">
+        <strong>{host}</strong> presents a different key than the one you trusted. This is expected after a server is
+        reinstalled or a container is recreated. It can also mean someone is intercepting the connection.
+      </p>
+      <dl className="space-y-1 text-xs">
+        <dt className="font-medium text-neutral-600 dark:text-neutral-400">Trusted key</dt>
+        <dd className="select-text">{error.trustedAt}</dd>
+        <dt className="font-medium text-neutral-600 dark:text-neutral-400">New key fingerprint</dt>
+        <dd className="break-all font-mono select-text">{error.fingerprint}</dd>
+      </dl>
+      <div className="flex justify-end gap-2 pt-1">
+        <button
+          type="button"
+          onClick={onReplace}
+          className="rounded-md border border-red-600/50 px-3 py-1 text-red-700 hover:bg-red-500/10 dark:text-red-400"
+        >
+          Replace key and connect
+        </button>
+        <button
+          ref={cancelRef}
+          type="button"
+          onClick={onCancel}
+          className="rounded-md bg-sky-600 px-3 py-1 text-white hover:bg-sky-700"
+        >
+          Cancel
         </button>
       </div>
     </div>

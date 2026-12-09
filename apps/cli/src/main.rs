@@ -100,16 +100,30 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
         auth,
         known_hosts: SftpConfig::default_known_hosts().context("could not find the home directory")?,
         trusted_fingerprint: None,
+        replace_fingerprint: None,
     };
     let path = RemotePath::parse(&percent_decode(url.path()))?;
 
     let backend = match SftpBackend::connect(config.clone()).await {
         Err(Error::UnknownHostKey { fingerprint }) => {
-            if !confirm_host(&config.host, &fingerprint)? {
+            if !confirm_new_host(&config.host, &fingerprint)? {
                 bail!("host key not trusted");
             }
             SftpBackend::connect(SftpConfig {
                 trusted_fingerprint: Some(fingerprint),
+                ..config
+            })
+            .await?
+        }
+        Err(Error::HostKeyChanged {
+            fingerprint,
+            trusted_at,
+        }) => {
+            if !confirm_changed_host(&config.host, &fingerprint, &trusted_at)? {
+                bail!("host key changed and was not replaced");
+            }
+            SftpBackend::connect(SftpConfig {
+                replace_fingerprint: Some(fingerprint),
                 ..config
             })
             .await?
@@ -119,14 +133,28 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
     Ok((backend, path))
 }
 
-fn confirm_host(host: &str, fingerprint: &str) -> Result<bool> {
+fn confirm_new_host(host: &str, fingerprint: &str) -> Result<bool> {
     eprintln!("The authenticity of host '{host}' can't be established.");
     eprintln!("Key fingerprint is {fingerprint}.");
-    eprint!("Trust this host and remember it in known_hosts? [y/N] ");
+    let answer = ask("Trust this host and remember it in known_hosts? [y/N] ")?;
+    Ok(matches!(answer.as_str(), "y" | "yes"))
+}
+
+fn confirm_changed_host(host: &str, fingerprint: &str, trusted_at: &str) -> Result<bool> {
+    eprintln!("WARNING: the host key of '{host}' has changed!");
+    eprintln!("This is expected after a reinstall or a recreated container,");
+    eprintln!("but it can also mean someone is intercepting the connection.");
+    eprintln!("Trusted key: {trusted_at}");
+    eprintln!("New key fingerprint: {fingerprint}");
+    Ok(ask("Type 'replace' to replace the trusted key: ")? == "replace")
+}
+
+fn ask(question: &str) -> Result<String> {
+    eprint!("{question}");
     std::io::stderr().flush()?;
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
-    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+    Ok(answer.trim().to_lowercase())
 }
 
 fn percent_decode(path: &str) -> String {

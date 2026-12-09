@@ -18,6 +18,8 @@ export interface ConnectRequest {
   password: string;
   /** Set after the user confirmed an unknown host key. */
   trustedFingerprint?: string;
+  /** Set after the user confirmed replacing a changed host key. */
+  replaceFingerprint?: string;
 }
 
 export interface Session {
@@ -29,7 +31,8 @@ export interface Session {
 export interface CommandError {
   kind:
     | "unknown_host_key"
-    | "host_key_mismatch"
+    | "host_key_changed"
+    | "host_key"
     | "authentication"
     | "not_found"
     | "permission_denied"
@@ -37,6 +40,8 @@ export interface CommandError {
     | "other";
   message: string;
   fingerprint?: string;
+  /** Where the previously trusted key is stored, for `host_key_changed`. */
+  trustedAt?: string;
 }
 
 export function isCommandError(error: unknown): error is CommandError {

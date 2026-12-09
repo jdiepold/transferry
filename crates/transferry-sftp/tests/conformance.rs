@@ -21,6 +21,7 @@ fn config(known_hosts: PathBuf) -> Option<SftpConfig> {
         auth: Auth::Password(var("TRANSFERRY_TEST_SFTP_PASSWORD", "transferry")),
         known_hosts,
         trusted_fingerprint: None,
+        replace_fingerprint: None,
     })
 }
 
@@ -85,4 +86,73 @@ async fn remembers_trusted_hosts_and_rejects_wrong_passwords() {
         SftpBackend::connect(wrong_password).await,
         Err(Error::Authentication(_))
     ));
+}
+
+/// A key the test server never presents, standing in for the key of a
+/// container that has since been recreated.
+const STALE_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBCtwGuhIUnI0TENv6c1XLVCemvURckZwqwvzY7Dm/O3";
+
+#[tokio::test]
+async fn replaces_a_changed_host_key_only_when_confirmed() {
+    let known_hosts = temp_known_hosts().with_file_name("known_hosts_changed");
+    let Some(config) = config(known_hosts.clone()) else {
+        return;
+    };
+    let host = match config.port {
+        22 => config.host.clone(),
+        port => format!("[{}]:{port}", config.host),
+    };
+    std::fs::write(&known_hosts, format!("# kept as is\n{host} {STALE_KEY}\n")).unwrap();
+
+    let fingerprint = match SftpBackend::connect(config.clone()).await {
+        Err(Error::HostKeyChanged {
+            fingerprint,
+            trusted_at,
+        }) => {
+            assert!(
+                trusted_at.ends_with("line 2"),
+                "points at the stale entry: {trusted_at}"
+            );
+            fingerprint
+        }
+        Err(other) => panic!("expected a changed host key, got {other}"),
+        Ok(_) => panic!("a changed host key must not be accepted silently"),
+    };
+
+    let trusted_as_new = SftpConfig {
+        trusted_fingerprint: Some(fingerprint.clone()),
+        ..config.clone()
+    };
+    let other_key_confirmed = SftpConfig {
+        replace_fingerprint: Some("SHA256:not-the-servers-key".into()),
+        ..config.clone()
+    };
+    for attempt in [trusted_as_new, other_key_confirmed] {
+        assert!(matches!(
+            SftpBackend::connect(attempt).await,
+            Err(Error::HostKeyChanged { .. })
+        ));
+    }
+    assert!(std::fs::read_to_string(&known_hosts).unwrap().contains(STALE_KEY));
+
+    SftpBackend::connect(SftpConfig {
+        replace_fingerprint: Some(fingerprint),
+        ..config.clone()
+    })
+    .await
+    .expect("connect after confirming the new key")
+    .close()
+    .await
+    .unwrap();
+
+    let updated = std::fs::read_to_string(&known_hosts).unwrap();
+    assert!(updated.starts_with("# kept as is\n"));
+    assert!(!updated.contains(STALE_KEY), "the stale key is gone: {updated}");
+
+    SftpBackend::connect(config)
+        .await
+        .expect("the new key is trusted from now on")
+        .close()
+        .await
+        .unwrap();
 }

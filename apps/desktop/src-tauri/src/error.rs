@@ -3,11 +3,14 @@ use transferry_core::Error;
 
 /// The error shape the frontend receives from every command.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommandError {
     kind: &'static str,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trusted_at: Option<String>,
 }
 
 impl CommandError {
@@ -16,6 +19,7 @@ impl CommandError {
             kind: "other",
             message: message.into(),
             fingerprint: None,
+            trusted_at: None,
         }
     }
 }
@@ -23,19 +27,24 @@ impl CommandError {
 impl From<Error> for CommandError {
     fn from(error: Error) -> Self {
         let message = error.to_string();
-        let (kind, fingerprint) = match error {
-            Error::UnknownHostKey { fingerprint } => ("unknown_host_key", Some(fingerprint)),
-            Error::HostKey(_) => ("host_key_mismatch", None),
-            Error::Authentication(_) => ("authentication", None),
-            Error::NotFound(_) => ("not_found", None),
-            Error::PermissionDenied(_) => ("permission_denied", None),
-            Error::Connection(_) => ("connection", None),
-            _ => ("other", None),
+        let (kind, fingerprint, trusted_at) = match error {
+            Error::UnknownHostKey { fingerprint } => ("unknown_host_key", Some(fingerprint), None),
+            Error::HostKeyChanged {
+                fingerprint,
+                trusted_at,
+            } => ("host_key_changed", Some(fingerprint), Some(trusted_at)),
+            Error::HostKey(_) => ("host_key", None, None),
+            Error::Authentication(_) => ("authentication", None, None),
+            Error::NotFound(_) => ("not_found", None, None),
+            Error::PermissionDenied(_) => ("permission_denied", None, None),
+            Error::Connection(_) => ("connection", None, None),
+            _ => ("other", None, None),
         };
         Self {
             kind,
             message,
             fingerprint,
+            trusted_at,
         }
     }
 }
