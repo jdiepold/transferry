@@ -1,0 +1,22 @@
+[package]
+name = "transferry-sftp"
+description = "SFTP backend for Transferry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+transferry-core.workspace = true
+async-trait.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "sync"] }
+
+[dev-dependencies]
+transferry-testkit.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

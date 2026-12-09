@@ -1,0 +1,26 @@
+[package]
+name = "transferry-cli"
+description = "Command line client for Transferry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "transferry"
+path = "src/main.rs"
+
+[dependencies]
+transferry-core.workspace = true
+transferry-sftp.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+percent-encoding = "2"
+rpassword.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs", "io-util", "io-std"] }
+url.workspace = true
+
+[lints]
+workspace = true

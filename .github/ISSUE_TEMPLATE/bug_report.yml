@@ -1,0 +1,58 @@
+name: Bug report
+description: Something does not work as expected
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please **do not** include passwords, private keys or server addresses you want to keep private.
+        Security issues go to https://github.com/jdiepold/transferry/security/advisories/new instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect to an SFTP server running ...
+        2. Open the directory ...
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocol
+      options: [SFTP, FTP, FTPS, S3, Other / not protocol related]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Transferry version
+      placeholder: 0.1.0 or commit hash
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 26.1 (Apple Silicon), Windows 11 24H2, ...
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server software
+      description: If known, e.g. OpenSSH 9.9, vsftpd 3.0.5, MinIO, AWS S3
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant log output. Please remove anything sensitive.
+      render: text

@@ -1,0 +1,10 @@
+# Test servers for the backend conformance suites.
+#   docker compose -f docker/compose.yml up -d
+services:
+  sftp:
+    image: atmoz/sftp:alpine
+    environment:
+      # user:password:uid:gid:directory
+      SFTP_USERS: transferry:transferry:1001:100:upload
+    ports:
+      - "2222:22"
