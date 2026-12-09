@@ -1,0 +1,200 @@
+use std::io::{self, SeekFrom};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use tokio::fs::{self, File, OpenOptions};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
+use transferry_core::{Backend, Error, RemotePath, Result, WriteMode};
+
+use crate::{Job, OnConflict, Transfer, TransferEvent, TransferId};
+
+const CHUNK_SIZE: usize = 256 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+pub(crate) enum Outcome {
+    Finished { transferred: u64 },
+    Skipped,
+}
+
+pub(crate) async fn run(backend: &dyn Backend, job: &Job, emit: impl Fn(TransferEvent)) -> Result<Outcome> {
+    let progress = Progress { id: job.id, emit };
+    match &job.transfer {
+        Transfer::Download { remote, local } => download(backend, remote, local, job.on_conflict, progress).await,
+        Transfer::Upload { local, remote } => upload(backend, local, remote, job.on_conflict, progress).await,
+    }
+}
+
+async fn download(
+    backend: &dyn Backend,
+    remote: &RemotePath,
+    local: &Path,
+    on_conflict: OnConflict,
+    progress: Progress<impl Fn(TransferEvent)>,
+) -> Result<Outcome> {
+    let source = backend.stat(remote).await?;
+    if source.is_dir() {
+        return Err(Error::Unsupported("transferring directories"));
+    }
+    let existing = match fs::metadata(local).await {
+        Ok(metadata) if metadata.is_dir() => return Err(local_error(local, io::ErrorKind::IsADirectory.into())),
+        Ok(metadata) => Some(metadata.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(local_error(local, error)),
+    };
+    let Some(offset) = start_offset(
+        existing,
+        source.size,
+        on_conflict,
+        backend.capabilities().resume_download,
+    ) else {
+        return Ok(Outcome::Skipped);
+    };
+
+    // Open the source first: a failure there must not truncate the local file.
+    let mut source_reader = backend.open_read(remote, offset).await?;
+    let mut destination = if offset > 0 {
+        OpenOptions::new().append(true).open(local).await
+    } else {
+        File::create(local).await
+    }
+    .map_err(|error| local_error(local, error))?;
+    copy(&mut source_reader, &mut destination, offset, source.size, progress).await
+}
+
+async fn upload(
+    backend: &dyn Backend,
+    local: &Path,
+    remote: &RemotePath,
+    on_conflict: OnConflict,
+    progress: Progress<impl Fn(TransferEvent)>,
+) -> Result<Outcome> {
+    let mut source = File::open(local).await.map_err(|error| local_error(local, error))?;
+    let source_metadata = source.metadata().await.map_err(|error| local_error(local, error))?;
+    if source_metadata.is_dir() {
+        return Err(Error::Unsupported("transferring directories"));
+    }
+    let total = source_metadata.len();
+    let existing = match backend.stat(remote).await {
+        Ok(metadata) if metadata.is_dir() => return Err(Error::AlreadyExists(remote.clone())),
+        // A size the server does not report cannot be resumed from.
+        Ok(metadata) => Some(metadata.size.unwrap_or(u64::MAX)),
+        Err(Error::NotFound(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let Some(offset) = start_offset(existing, Some(total), on_conflict, backend.capabilities().resume_upload) else {
+        return Ok(Outcome::Skipped);
+    };
+
+    let mode = if offset > 0 {
+        source
+            .seek(SeekFrom::Start(offset))
+            .await
+            .map_err(|error| local_error(local, error))?;
+        WriteMode::Append
+    } else {
+        WriteMode::Overwrite
+    };
+    let mut destination = backend.open_write(remote, mode).await?;
+    copy(&mut source, &mut destination, offset, Some(total), progress).await
+}
+
+/// Where to start copying, or `None` to skip the transfer.
+fn start_offset(existing: Option<u64>, total: Option<u64>, on_conflict: OnConflict, can_resume: bool) -> Option<u64> {
+    let Some(existing) = existing else {
+        return Some(0);
+    };
+    match on_conflict {
+        OnConflict::Skip => None,
+        OnConflict::Overwrite => Some(0),
+        OnConflict::Resume => match total {
+            Some(total) if can_resume && existing <= total => Some(existing),
+            _ => Some(0),
+        },
+    }
+}
+
+async fn copy<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    offset: u64,
+    total: Option<u64>,
+    progress: Progress<impl Fn(TransferEvent)>,
+) -> Result<Outcome>
+where
+    R: AsyncRead + Unpin + ?Sized,
+    W: AsyncWrite + Unpin + ?Sized,
+{
+    progress.started(offset, total);
+    let mut buffer = vec![0; CHUNK_SIZE];
+    let mut transferred = offset;
+    let mut last_report = Instant::now();
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        writer.write_all(&buffer[..read]).await?;
+        transferred += read as u64;
+        if last_report.elapsed() >= PROGRESS_INTERVAL {
+            progress.advanced(transferred, total);
+            last_report = Instant::now();
+        }
+    }
+    writer.shutdown().await?;
+    Ok(Outcome::Finished { transferred })
+}
+
+struct Progress<F> {
+    id: TransferId,
+    emit: F,
+}
+
+impl<F: Fn(TransferEvent)> Progress<F> {
+    fn started(&self, offset: u64, total: Option<u64>) {
+        (self.emit)(TransferEvent::Started {
+            id: self.id,
+            offset,
+            total,
+        });
+    }
+
+    fn advanced(&self, transferred: u64, total: Option<u64>) {
+        (self.emit)(TransferEvent::Progress {
+            id: self.id,
+            transferred,
+            total,
+        });
+    }
+}
+
+/// Local IO errors do not name the file on their own.
+fn local_error(path: &Path, error: io::Error) -> Error {
+    Error::Io(io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_from_the_beginning_without_a_destination() {
+        for on_conflict in [OnConflict::Overwrite, OnConflict::Skip, OnConflict::Resume] {
+            assert_eq!(start_offset(None, Some(10), on_conflict, true), Some(0));
+        }
+    }
+
+    #[test]
+    fn resumes_only_when_the_destination_can_be_a_prefix() {
+        assert_eq!(start_offset(Some(4), Some(10), OnConflict::Resume, true), Some(4));
+        assert_eq!(start_offset(Some(10), Some(10), OnConflict::Resume, true), Some(10));
+        assert_eq!(start_offset(Some(12), Some(10), OnConflict::Resume, true), Some(0));
+        assert_eq!(start_offset(Some(4), None, OnConflict::Resume, true), Some(0));
+        assert_eq!(start_offset(Some(4), Some(10), OnConflict::Resume, false), Some(0));
+    }
+
+    #[test]
+    fn skips_or_overwrites_an_existing_destination() {
+        assert_eq!(start_offset(Some(4), Some(10), OnConflict::Skip, true), None);
+        assert_eq!(start_offset(Some(4), Some(10), OnConflict::Overwrite, true), Some(0));
+    }
+}

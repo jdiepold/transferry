@@ -1,0 +1,201 @@
+//! Moves files between the local disk and a [`Backend`].
+//!
+//! [`Transfers`] is a queue per connection: transfers start in the order they
+//! were added, at most `concurrency` at a time, and report their progress as
+//! [`TransferEvent`]s. Interrupted transfers can be resumed.
+
+mod job;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde::Serialize;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use transferry_core::{Backend, Error, RemotePath};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct TransferId(u64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Transfer {
+    Upload { local: PathBuf, remote: RemotePath },
+    Download { remote: RemotePath, local: PathBuf },
+}
+
+/// What to do when the destination already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnConflict {
+    Overwrite,
+    Skip,
+    /// Continue where an interrupted transfer stopped, assuming the existing
+    /// data is the start of the source. Falls back to overwriting when the
+    /// destination is larger than the source or the backend cannot resume.
+    Resume,
+}
+
+#[derive(Debug)]
+pub enum TransferEvent {
+    /// `offset` is where the transfer starts; above zero means it resumed.
+    Started {
+        id: TransferId,
+        offset: u64,
+        total: Option<u64>,
+    },
+    /// Sent at most every 100 ms while data is flowing.
+    Progress {
+        id: TransferId,
+        transferred: u64,
+        total: Option<u64>,
+    },
+    Finished {
+        id: TransferId,
+        transferred: u64,
+    },
+    Skipped {
+        id: TransferId,
+    },
+    Failed {
+        id: TransferId,
+        error: Error,
+    },
+    Cancelled {
+        id: TransferId,
+    },
+}
+
+impl TransferEvent {
+    pub fn id(&self) -> TransferId {
+        match self {
+            Self::Started { id, .. }
+            | Self::Progress { id, .. }
+            | Self::Finished { id, .. }
+            | Self::Skipped { id }
+            | Self::Failed { id, .. }
+            | Self::Cancelled { id } => *id,
+        }
+    }
+
+    /// Whether this is the last event of its transfer.
+    pub fn is_final(&self) -> bool {
+        !matches!(self, Self::Started { .. } | Self::Progress { .. })
+    }
+}
+
+/// The transfer queue of one connection.
+///
+/// Dropping it does not stop transfers that were already added.
+pub struct Transfers {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    backend: Arc<dyn Backend>,
+    events: mpsc::UnboundedSender<TransferEvent>,
+    next_id: AtomicU64,
+    queue: Mutex<Queue>,
+}
+
+struct Queue {
+    waiting: VecDeque<Job>,
+    running: HashMap<TransferId, CancellationToken>,
+    idle_workers: usize,
+}
+
+pub(crate) struct Job {
+    pub id: TransferId,
+    pub transfer: Transfer,
+    pub on_conflict: OnConflict,
+}
+
+impl Transfers {
+    /// Creates a queue that runs at most `concurrency` transfers at once
+    /// (at least one), together with the receiver of their events.
+    pub fn new(backend: Arc<dyn Backend>, concurrency: usize) -> (Self, mpsc::UnboundedReceiver<TransferEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            backend,
+            events,
+            next_id: AtomicU64::new(1),
+            queue: Mutex::new(Queue {
+                waiting: VecDeque::new(),
+                running: HashMap::new(),
+                idle_workers: concurrency.max(1),
+            }),
+        });
+        (Self { shared }, receiver)
+    }
+
+    /// Adds a transfer to the end of the queue. Must be called from within a
+    /// Tokio runtime.
+    pub fn enqueue(&self, transfer: Transfer, on_conflict: OnConflict) -> TransferId {
+        let id = TransferId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
+        let mut queue = self.shared.lock();
+        queue.waiting.push_back(Job {
+            id,
+            transfer,
+            on_conflict,
+        });
+        if queue.idle_workers > 0 {
+            queue.idle_workers -= 1;
+            tokio::spawn(work(self.shared.clone()));
+        }
+        id
+    }
+
+    /// Cancels a waiting or running transfer. A partially written destination
+    /// is kept, so the transfer can be resumed later.
+    pub fn cancel(&self, id: TransferId) {
+        let mut queue = self.shared.lock();
+        if let Some(position) = queue.waiting.iter().position(|job| job.id == id) {
+            queue.waiting.remove(position);
+            drop(queue);
+            self.shared.emit(TransferEvent::Cancelled { id });
+        } else if let Some(token) = queue.running.get(&id) {
+            token.cancel();
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().expect("transfer queue lock poisoned")
+    }
+
+    fn emit(&self, event: TransferEvent) {
+        // Nobody listening is fine: the transfers still run to completion.
+        let _ = self.events.send(event);
+    }
+
+    /// Takes the next waiting job, or retires the calling worker if there is none.
+    fn next_job(&self) -> Option<(Job, CancellationToken)> {
+        let mut queue = self.lock();
+        let Some(job) = queue.waiting.pop_front() else {
+            queue.idle_workers += 1;
+            return None;
+        };
+        let token = CancellationToken::new();
+        queue.running.insert(job.id, token.clone());
+        Some((job, token))
+    }
+}
+
+async fn work(shared: Arc<Shared>) {
+    while let Some((job, cancelled)) = shared.next_job() {
+        let id = job.id;
+        let event = tokio::select! {
+            biased;
+            () = cancelled.cancelled() => TransferEvent::Cancelled { id },
+            result = job::run(shared.backend.as_ref(), &job, |event| shared.emit(event)) => match result {
+                Ok(job::Outcome::Finished { transferred }) => TransferEvent::Finished { id, transferred },
+                Ok(job::Outcome::Skipped) => TransferEvent::Skipped { id },
+                Err(error) => TransferEvent::Failed { id, error },
+            },
+        };
+        shared.lock().running.remove(&id);
+        shared.emit(event);
+    }
+}

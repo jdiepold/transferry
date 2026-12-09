@@ -1,12 +1,19 @@
-//! The conformance suite every backend must pass.
+//! Test support for Transferry crates.
 //!
-//! Each backend crate runs [`run_conformance`] against a real (usually
-//! dockerized) server. Passing it is the definition of "this protocol works".
+//! - [`run_conformance`]: the suite every backend crate runs against a real
+//!   (usually dockerized) server. Passing it is the definition of "this
+//!   protocol works".
+//! - [`MemoryBackend`]: an in-memory backend for testing code above the
+//!   protocol layer without a server.
+
+mod memory;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transferry_core::{Backend, EntryKind, Error, RemotePath, WriteMode};
+
+pub use memory::MemoryBackend;
 
 /// Runs every check inside a fresh directory below `scratch` and removes it
 /// again. Panics with a descriptive message on the first failing check.

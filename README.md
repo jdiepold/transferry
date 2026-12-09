@@ -41,7 +41,8 @@ apps/
 crates/
   transferry-core/      Backend trait, paths, entries, errors, capabilities
   transferry-sftp/      SFTP backend (pure Rust: russh + russh-sftp)
-  transferry-testkit/   Conformance suite every backend must pass
+  transferry-testkit/   Conformance suite every backend must pass, in-memory backend for tests
+  transferry-transfer/  Transfer queue: concurrency, progress, cancel, resume
 docker/                 Test servers for the conformance suites
 docs/                   Architecture decisions and contributor guides
 ```
@@ -60,7 +61,7 @@ cd apps/desktop
 npm install
 npm run tauri dev
 
-# Command line client
+# Command line client (`get -c` / `put -c` resume an interrupted transfer)
 cargo run -p transferry-cli -- ls sftp://user@example.com/var/www
 
 # Unit tests

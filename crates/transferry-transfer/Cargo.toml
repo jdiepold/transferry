@@ -1,0 +1,22 @@
+[package]
+name = "transferry-transfer"
+description = "Transfer queue for Transferry: progress, cancellation and resume on top of any backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+transferry-core.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+transferry-testkit.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true
