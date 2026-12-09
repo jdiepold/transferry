@@ -39,6 +39,7 @@ pub struct ConnectRequest {
     username: String,
     password: String,
     trusted_fingerprint: Option<String>,
+    replace_fingerprint: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -70,6 +71,7 @@ pub async fn connect(request: ConnectRequest, sessions: State<'_, Sessions>) -> 
         auth: Auth::Password(request.password),
         known_hosts,
         trusted_fingerprint: request.trusted_fingerprint,
+        replace_fingerprint: request.replace_fingerprint,
     })
     .await?;
     let home = backend.home().await?;

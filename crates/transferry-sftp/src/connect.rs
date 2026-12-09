@@ -20,6 +20,9 @@ pub struct SftpConfig {
     pub known_hosts: PathBuf,
     /// Fingerprint (`SHA256:...`) of an unknown host key the user confirmed.
     pub trusted_fingerprint: Option<String>,
+    /// Fingerprint of a changed host key the user confirmed. Its old
+    /// `known_hosts` entries are replaced; any other new key is still rejected.
+    pub replace_fingerprint: Option<String>,
 }
 
 #[derive(Clone)]
@@ -56,6 +59,7 @@ impl SftpBackend {
             port: config.port,
             known_hosts: config.known_hosts.clone(),
             trusted_fingerprint: config.trusted_fingerprint.clone(),
+            replace_fingerprint: config.replace_fingerprint.clone(),
         };
 
         let mut handle = client::connect(ssh_config, (config.host.as_str(), config.port), verifier).await?;

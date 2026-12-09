@@ -27,8 +27,12 @@ pub enum Error {
     #[error("unknown host key {fingerprint}")]
     UnknownHostKey { fingerprint: String },
 
-    /// The server presented a host key that does not match the trusted one.
-    /// This must never be silently ignored.
+    /// The server presents a different key than the one that was trusted.
+    /// Harmless after a reinstall, but it is also what an attack looks like,
+    /// so it must never be accepted without the user confirming `fingerprint`.
+    #[error("the host key changed to {fingerprint} (trusted key: {trusted_at})")]
+    HostKeyChanged { fingerprint: String, trusted_at: String },
+
     #[error("host key verification failed: {0}")]
     HostKey(String),
 
