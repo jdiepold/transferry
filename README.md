@@ -13,8 +13,12 @@
 
 ## Why
 
-FileZilla shows its age, Cyberduck runs on Java, Transmit and ForkLift are paid and macOS-only. Transferry aims to be a
-modern, native-feeling client that is fast, free and easy to extend with new protocols.
+Transferry aims to be a file transfer client that is:
+
+- **Fast**: a Rust core that keeps up with large transfers and huge directories.
+- **Native-feeling**: follows the conventions of macOS and Windows instead of its own.
+- **Free and open source**: Apache-2.0 licensed, no ads, no telemetry.
+- **Extensible**: new protocols plug in through a single Rust trait.
 
 ## Features
 
