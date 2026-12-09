@@ -1,17 +1,25 @@
 mod error;
+mod local;
 mod sessions;
+mod transfers;
 
 use sessions::Sessions;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Sessions::default())
         .invoke_handler(tauri::generate_handler![
             sessions::connect,
             sessions::disconnect,
             sessions::list_directory,
+            local::list_local_directory,
+            transfers::upload,
+            transfers::download,
+            transfers::resume_transfer,
+            transfers::cancel_transfer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Transferry");

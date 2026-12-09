@@ -1,0 +1,396 @@
+import { open as pickFiles } from "@tauri-apps/plugin-dialog";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type Directory, useDirectory } from "../hooks/useDirectory";
+import { type PaneId, useFileDrop, usePaneDrag } from "../hooks/useDragAndDrop";
+import { useTransfers } from "../hooks/useTransfers";
+import { api, type Crumb, type DirEntry, errorMessage, type Session } from "../lib/api";
+import { localName, localParent, plural, remoteCrumbs, remoteParent } from "../lib/format";
+import { ConflictDialog, type PendingConflict } from "./ConflictDialog";
+import { FilePane } from "./FilePane";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  BackIcon,
+  DownloadIcon,
+  ForwardIcon,
+  LocalPaneIcon,
+  SearchIcon,
+  ServerIcon,
+  UploadIcon,
+} from "./Icons";
+import { TransferList } from "./TransferList";
+
+const isMac = navigator.userAgent.includes("Mac");
+const thisComputer = isMac ? "This Mac" : navigator.userAgent.includes("Windows") ? "This PC" : "This computer";
+
+interface Props {
+  session: Session;
+  onDisconnect: () => void;
+}
+
+export function Workspace({ session, onDisconnect }: Props) {
+  const host = session.label.split("@").pop() ?? session.label;
+  const [showLocal, setShowLocal] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [conflict, setConflict] = useState<PendingConflict | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadRemote = useCallback(
+    async (path?: string) => {
+      const target = path ?? session.home;
+      return { path: target, crumbs: remoteCrumbs(target), entries: await api.listDirectory(session.id, target) };
+    },
+    [session],
+  );
+  const remote = useDirectory(loadRemote, session.home);
+  const local = useDirectory(useCallback((path?: string) => api.listLocalDirectory(path), []));
+  const remotePath = remote.listing?.path;
+  const localPath = local.listing?.path;
+
+  const [remoteSelection, setRemoteSelection] = useSelection(remotePath);
+  const [localSelection, setLocalSelection] = useSelection(localPath);
+
+  // Refresh a pane once uploads or downloads into the folder it shows have finished.
+  const reloadTimers = useRef<Partial<Record<PaneId, number>>>({});
+  const transfers = useTransfers((item) => {
+    if (item.sessionId !== session.id) return;
+    const pane: PaneId | null =
+      item.direction === "upload" && remoteParent(item.remote) === remotePath
+        ? "remote"
+        : item.direction === "download" && localParent(item.local) === localPath
+          ? "local"
+          : null;
+    if (!pane) return;
+    window.clearTimeout(reloadTimers.current[pane]);
+    reloadTimers.current[pane] = window.setTimeout(pane === "remote" ? remote.reload : local.reload, 300);
+  });
+
+  const report = (promise: Promise<unknown>) => promise.catch((caught) => setNotice(errorMessage(caught)));
+
+  const askAboutConflicts = (names: string[], destination: string) =>
+    new Promise<"overwrite" | "skip" | null>((resolve) =>
+      setConflict({
+        names,
+        destination,
+        resolve: (choice) => {
+          setConflict(null);
+          resolve(choice);
+        },
+      }),
+    );
+
+  async function upload(localPaths: string[]) {
+    if (!remote.listing || localPaths.length === 0) return;
+    const { path, entries } = remote.listing;
+    const existing = new Set(entries.map((entry) => entry.name));
+    const clashes = localPaths.map(localName).filter((name) => existing.has(name));
+    const choice = clashes.length > 0 ? await askAboutConflicts(clashes, path) : "overwrite";
+    if (choice) await report(api.upload(session.id, localPaths, path, choice));
+  }
+
+  /** Into the folder the local pane shows, or the Downloads folder when `toLocalPane` is false. */
+  async function download(entries: DirEntry[], toLocalPane: boolean) {
+    if (entries.length === 0) return;
+    const remotePaths = entries.map((entry) => entry.path);
+    if (!toLocalPane || !local.listing) {
+      await report(api.download(session.id, remotePaths, null, "keepBoth"));
+      return;
+    }
+    const { path, entries: localEntries } = local.listing;
+    const existing = new Set(localEntries.map((entry) => entry.name));
+    const clashes = entries.map((entry) => entry.name).filter((name) => existing.has(name));
+    const choice = clashes.length > 0 ? await askAboutConflicts(clashes, path) : "overwrite";
+    if (choice) await report(api.download(session.id, remotePaths, path, choice));
+  }
+
+  const selectedRemote = (remote.listing?.entries ?? []).filter((entry) => remoteSelection.has(entry.path));
+  const selectedLocal = (local.listing?.entries ?? []).filter((entry) => localSelection.has(entry.path));
+
+  const fileDropOver = useFileDrop((paths, pane) => {
+    if (pane === "remote" || (pane === null && !showLocal)) void upload(paths);
+  });
+  const paneDrag = usePaneDrag((entries, from, to) => {
+    if (from === "local" && to === "remote") void upload(entries.map((entry) => entry.path));
+    if (from === "remote" && to === "local") void download(entries, true);
+  });
+  const isTarget = (pane: PaneId) =>
+    fileDropOver === pane ||
+    (pane === "remote" && fileDropOver === "window" && !showLocal) ||
+    (paneDrag.drag !== null && paneDrag.drag.source !== pane && paneDrag.drag.over === pane);
+
+  useEffect(() => {
+    const toggle = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() === "l" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        setShowLocal((shown) => !shown);
+      }
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  }, []);
+
+  async function chooseFilesToUpload() {
+    const paths = await pickFiles({ multiple: true, title: "Upload files" });
+    if (paths) await upload(paths);
+  }
+
+  return (
+    <div className="flex h-full gap-2.5 p-2.5">
+      <aside
+        data-tauri-drag-region
+        className="glass flex w-[224px] shrink-0 flex-col rounded-2xl px-2.5 pb-3.5"
+        style={{ paddingTop: isMac ? 40 : 14 }}
+      >
+        <h2 className="mx-2 mb-1.5 text-[11px] font-semibold tracking-wider text-(--muted) uppercase">Connections</h2>
+        <nav aria-label="Open connections">
+          <div className="flex items-center gap-2.5 rounded-[10px] bg-(--accent-soft) p-2">
+            <ServerIcon size={18} className="shrink-0 text-(--accent)" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-medium">{host}</span>
+              <span className="block truncate text-[11px] text-(--muted)">{session.label}</span>
+            </span>
+            <span role="img" aria-label="Connected" className="size-2 shrink-0 rounded-full bg-green-600" />
+          </div>
+        </nav>
+        <div data-tauri-drag-region className="flex-1" />
+        <button type="button" onClick={onDisconnect} className="pill glass w-full justify-center">
+          Disconnect
+        </button>
+      </aside>
+
+      <section className="flex min-w-0 flex-1 flex-col gap-2.5">
+        <div className="flex min-h-0 flex-1">
+          {showLocal && (
+            <>
+              <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+                <div data-tauri-drag-region className="flex items-center gap-2">
+                  <HistoryButtons directory={local} />
+                  <Breadcrumbs label={thisComputer} crumbs={local.listing?.crumbs ?? []} onOpen={local.open} />
+                </div>
+                <FilePane
+                  pane="local"
+                  label={thisComputer}
+                  directory={local}
+                  selection={localSelection}
+                  onSelectionChange={setLocalSelection}
+                  highlighted={isTarget("local")}
+                  onDragOut={(entries, x, y) => paneDrag.start("local", entries, x, y)}
+                />
+              </div>
+              <div className="flex w-11 shrink-0 flex-col items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  aria-label="Upload selection"
+                  title="Upload selection"
+                  disabled={selectedLocal.length === 0}
+                  onClick={() => void upload(selectedLocal.map((entry) => entry.path))}
+                  className="pill glass w-[34px] justify-center p-0 text-(--accent) disabled:opacity-40"
+                >
+                  <ArrowRightIcon />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Download selection"
+                  title="Download selection"
+                  disabled={selectedRemote.length === 0}
+                  onClick={() => void download(selectedRemote, true)}
+                  className="pill glass w-[34px] justify-center p-0 text-(--accent) disabled:opacity-40"
+                >
+                  <ArrowLeftIcon />
+                </button>
+              </div>
+            </>
+          )}
+
+          <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+            <div data-tauri-drag-region className="flex flex-wrap items-center gap-2">
+              <HistoryButtons directory={remote} />
+              <Breadcrumbs label={host} crumbs={remote.listing?.crumbs ?? []} onOpen={remote.open} />
+              <label className="glass flex h-9 w-[180px] items-center gap-1.5 rounded-full px-3">
+                <SearchIcon size={15} className="shrink-0 text-(--muted)" />
+                <input
+                  aria-label="Filter files"
+                  placeholder="Filter"
+                  value={filter}
+                  onChange={(event) => setFilter(event.target.value)}
+                  className="w-full bg-transparent text-[13px] outline-none"
+                />
+              </label>
+              <ToolbarButton
+                label={`${showLocal ? "Hide" : "Show"} local files (${isMac ? "⌘" : "Ctrl+"}L)`}
+                pressed={showLocal}
+                onClick={() => setShowLocal((shown) => !shown)}
+              >
+                <LocalPaneIcon size={17} />
+              </ToolbarButton>
+              <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass">
+                <UploadIcon />
+                Upload
+              </button>
+              <button
+                type="button"
+                disabled={selectedRemote.length === 0}
+                title="Save to your Downloads folder"
+                onClick={() => void download(selectedRemote, false)}
+                className="pill bg-(--accent) text-white shadow-[0_6px_16px_rgb(3_105_161/0.35)] hover:bg-(--accent-hover) disabled:opacity-40 disabled:shadow-none"
+              >
+                <DownloadIcon />
+                {selectedRemote.length > 1 ? `Download ${plural(selectedRemote.length, "item")}` : "Download"}
+              </button>
+            </div>
+            <FilePane
+              pane="remote"
+              label={host}
+              directory={remote}
+              filter={filter}
+              selection={remoteSelection}
+              onSelectionChange={setRemoteSelection}
+              showPermissions={!showLocal}
+              dropHint={remotePath && `Drop files here to upload them to ${remotePath}`}
+              highlighted={isTarget("remote")}
+              onDragOut={(entries, x, y) => paneDrag.start("remote", entries, x, y)}
+            />
+          </div>
+        </div>
+
+        {notice && (
+          <div role="alert" className="glass flex items-center gap-3 rounded-2xl px-4 py-2.5 text-[13px]">
+            <span className="flex-1 wrap-anywhere text-(--danger)">{notice}</span>
+            <button type="button" onClick={() => setNotice(null)} className="pill h-[26px] text-xs hover:bg-(--hover)">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <TransferList
+          items={transfers.items}
+          onPause={transfers.pause}
+          onCancel={transfers.cancel}
+          onResume={transfers.resume}
+          onClearFinished={transfers.clearFinished}
+        />
+      </section>
+
+      {paneDrag.drag && (
+        <div
+          className="card pointer-events-none fixed z-30 rounded-full px-3 py-1.5 text-xs font-medium"
+          style={{ left: paneDrag.drag.x + 14, top: paneDrag.drag.y + 10 }}
+        >
+          {paneDrag.drag.entries.length === 1
+            ? paneDrag.drag.entries[0].name
+            : plural(paneDrag.drag.entries.length, "item")}
+        </div>
+      )}
+      {conflict && <ConflictDialog conflict={conflict} />}
+    </div>
+  );
+}
+
+const nothingSelected = new Set<string>();
+
+/** A selection that empties itself whenever the pane shows another folder. */
+function useSelection(path: string | undefined) {
+  const [state, setState] = useState({ path, selected: nothingSelected });
+  const selected = state.path === path ? state.selected : nothingSelected;
+  return [selected, (next: Set<string>) => setState({ path, selected: next })] as const;
+}
+
+function HistoryButtons({ directory }: { directory: Directory }) {
+  return (
+    <div className="glass flex shrink-0 rounded-full p-0.5">
+      <button
+        type="button"
+        aria-label="Back"
+        disabled={!directory.canGoBack}
+        onClick={directory.back}
+        className="pill w-8 justify-center p-0 disabled:text-(--faint)"
+      >
+        <BackIcon />
+      </button>
+      <button
+        type="button"
+        aria-label="Forward"
+        disabled={!directory.canGoForward}
+        onClick={directory.forward}
+        className="pill w-8 justify-center p-0 disabled:text-(--faint)"
+      >
+        <ForwardIcon />
+      </button>
+    </div>
+  );
+}
+
+const SHOWN_CRUMBS = 4;
+
+function Breadcrumbs({ label, crumbs, onOpen }: { label: string; crumbs: Crumb[]; onOpen: (path: string) => void }) {
+  // The root is represented by the label.
+  const named = crumbs.filter((crumb) => crumb.name !== "/");
+  const shown = named.slice(-SHOWN_CRUMBS);
+  const hidden = named.length - shown.length;
+
+  return (
+    <nav
+      aria-label="Path"
+      className="glass flex h-9 min-w-[200px] flex-1 items-center gap-1 overflow-hidden rounded-full px-3.5 text-[13px]"
+    >
+      <button
+        type="button"
+        onClick={() => crumbs[0] && onOpen(crumbs[0].path)}
+        className="shrink-0 text-(--muted) hover:text-(--text)"
+      >
+        {label}
+      </button>
+      {hidden > 0 && (
+        <>
+          <Separator />
+          <button type="button" onClick={() => onOpen(named[hidden - 1].path)} className="text-(--accent)">
+            …
+          </button>
+        </>
+      )}
+      {shown.map((crumb, index) => (
+        <span key={crumb.path} className="flex min-w-0 items-center gap-1">
+          <Separator />
+          {index === shown.length - 1 ? (
+            <span className="truncate font-semibold">{crumb.name}</span>
+          ) : (
+            <button type="button" onClick={() => onOpen(crumb.path)} className="truncate text-(--accent)">
+              {crumb.name}
+            </button>
+          )}
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+const Separator = () => (
+  <span aria-hidden="true" className="text-(--faint)">
+    /
+  </span>
+);
+
+function ToolbarButton({
+  label,
+  pressed,
+  onClick,
+  children,
+}: {
+  label: string;
+  pressed: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      title={label}
+      onClick={onClick}
+      className={`pill glass w-8 justify-center p-0 ${pressed ? "text-(--accent)" : ""}`}
+    >
+      {children}
+    </button>
+  );
+}

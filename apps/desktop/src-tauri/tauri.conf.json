@@ -15,8 +15,10 @@
         "title": "Transferry",
         "width": 1100,
         "height": 720,
-        "minWidth": 640,
-        "minHeight": 420
+        "minWidth": 760,
+        "minHeight": 480,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {

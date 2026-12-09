@@ -16,7 +16,7 @@ pub enum Error {
     #[error("invalid path {path:?}: {reason}")]
     InvalidPath { path: String, reason: &'static str },
 
-    #[error("{0} is not supported by this backend")]
+    #[error("{0} is not supported")]
     Unsupported(&'static str),
 
     #[error("authentication failed: {0}")]

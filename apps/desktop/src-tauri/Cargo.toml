@@ -18,9 +18,11 @@ tauri-build = { workspace = true, features = [] }
 [dependencies]
 transferry-core.workspace = true
 transferry-sftp.workspace = true
+transferry-transfer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = { workspace = true, features = [] }
+tauri-plugin-dialog.workspace = true
 tauri-plugin-opener.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
