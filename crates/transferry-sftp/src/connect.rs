@@ -1,15 +1,17 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use russh::MethodSet;
 use russh::client::{self, AuthResult};
-use russh::keys::PrivateKeyWithHashAlg;
+use russh::keys::agent::AgentIdentity;
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg};
 use russh_sftp::client::SftpSession;
 use transferry_core::{Error, Result};
 
-use crate::SftpBackend;
 use crate::host_key::HostKeyVerifier;
 use crate::key::load_key;
+use crate::{SftpBackend, agent};
 
 #[derive(Debug, Clone)]
 pub struct SftpConfig {
@@ -29,7 +31,15 @@ pub struct SftpConfig {
 #[derive(Clone)]
 pub enum Auth {
     Password(String),
-    PrivateKey { path: PathBuf, passphrase: Option<String> },
+    PrivateKey {
+        path: PathBuf,
+        passphrase: Option<String>,
+    },
+    /// Tries every key the SSH agent holds, like `ssh` does: the agent at
+    /// `socket`, or the one `SSH_AUTH_SOCK` names.
+    Agent {
+        socket: Option<PathBuf>,
+    },
 }
 
 impl std::fmt::Debug for Auth {
@@ -37,6 +47,7 @@ impl std::fmt::Debug for Auth {
         match self {
             Self::Password(_) => f.write_str("Password(..)"),
             Self::PrivateKey { path, .. } => f.debug_struct("PrivateKey").field("path", path).finish_non_exhaustive(),
+            Self::Agent { socket } => f.debug_struct("Agent").field("socket", socket).finish(),
         }
     }
 }
@@ -81,20 +92,20 @@ impl SftpBackend {
 
 async fn authenticate(handle: &mut client::Handle<HostKeyVerifier>, config: &SftpConfig) -> Result<()> {
     let result = match &config.auth {
-        Auth::Password(password) => handle.authenticate_password(&config.username, password).await,
+        Auth::Password(password) => handle
+            .authenticate_password(&config.username, password)
+            .await
+            .map_err(connection_error)?,
         Auth::PrivateKey { path, passphrase } => {
             let key = load_key(path, passphrase.as_deref())?;
-            let hash_alg = handle
-                .best_supported_rsa_hash()
-                .await
-                .map_err(connection_error)?
-                .flatten();
+            let hash_alg = rsa_hash(handle).await?;
             handle
                 .authenticate_publickey(&config.username, PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg))
                 .await
+                .map_err(connection_error)?
         }
-    }
-    .map_err(connection_error)?;
+        Auth::Agent { socket } => authenticate_with_agent(handle, &config.username, socket.as_deref()).await?,
+    };
 
     match result {
         AuthResult::Success => Ok(()),
@@ -103,6 +114,52 @@ async fn authenticate(handle: &mut client::Handle<HostKeyVerifier>, config: &Sft
             config.username
         ))),
     }
+}
+
+async fn authenticate_with_agent(
+    handle: &mut client::Handle<HostKeyVerifier>,
+    username: &str,
+    socket: Option<&Path>,
+) -> Result<AuthResult> {
+    let mut agent = agent::connect(socket).await?;
+    let identities = agent.request_identities().await.map_err(agent::error)?;
+    if identities.is_empty() {
+        return Err(Error::Authentication(
+            "the SSH agent holds no keys; add one with ssh-add".into(),
+        ));
+    }
+    let hash_alg = rsa_hash(handle).await?;
+    let mut result = AuthResult::Failure {
+        remaining_methods: MethodSet::empty(),
+        partial_success: false,
+    };
+    for identity in identities {
+        result = match identity {
+            AgentIdentity::PublicKey { key, .. } => {
+                handle
+                    .authenticate_publickey_with(username, key, hash_alg, &mut agent)
+                    .await
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                handle
+                    .authenticate_certificate_with(username, certificate, hash_alg, &mut agent)
+                    .await
+            }
+        }
+        .map_err(|error| Error::Authentication(format!("the SSH agent could not sign in: {error}")))?;
+        if matches!(result, AuthResult::Success) {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+async fn rsa_hash(handle: &client::Handle<HostKeyVerifier>) -> Result<Option<HashAlg>> {
+    Ok(handle
+        .best_supported_rsa_hash()
+        .await
+        .map_err(connection_error)?
+        .flatten())
 }
 
 fn connection_error(error: russh::Error) -> Error {

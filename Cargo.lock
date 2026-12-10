@@ -5336,8 +5336,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures",
  "percent-encoding",
+ "rand",
  "rpassword",
+ "russh",
+ "russh-sftp",
  "tokio",
  "transferry-core",
  "transferry-sftp",
