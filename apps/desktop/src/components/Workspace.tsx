@@ -35,7 +35,8 @@ const shortcuts = isMac ? { delete: "⌘⌫", newFolder: "⇧⌘N" } : { delete:
 const DEFAULT_LOCAL_SHARE = 50;
 const DEFAULT_BOTTOM_HEIGHT = 210;
 const MIN_BOTTOM_HEIGHT = 96;
-const MIN_FILES_HEIGHT = 200;
+/** Toolbar, path row and a few rows of files stay visible above the bottom panel. */
+const MIN_FILES_HEIGHT = 280;
 
 interface Props {
   session: Session;
@@ -240,7 +241,7 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
     return () => window.removeEventListener("keydown", toggle);
   }, [active]);
 
-  // With the sidebar hidden, the leftmost toolbar makes room for the window buttons and gets the button to bring it back.
+  // With the sidebar hidden, the toolbar makes room for the window buttons and gets the button to bring it back.
   const sidebarToggle = !sidebarOpen && (
     <>
       {isMac && <span data-tauri-drag-region className="shrink-0" style={{ width: TRAFFIC_LIGHT_INSET }} />}
@@ -249,6 +250,13 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
       </ToolbarButton>
     </>
   );
+  // The bottom panel's limit depends on the window height, so re-render when it changes.
+  const [, setWindowHeight] = useState(window.innerHeight);
+  useEffect(() => {
+    const measure = () => setWindowHeight(window.innerHeight);
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
   const maxBottomHeight = () =>
     Math.max(MIN_BOTTOM_HEIGHT, (workspaceRef.current?.clientHeight ?? 600) - MIN_FILES_HEIGHT);
 
@@ -264,12 +272,67 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
       hidden={!active}
       className="flex min-w-0 flex-1 flex-col gap-2.5 [&[hidden]]:hidden"
     >
+      {/* Actions for the whole connection; each pane shows its own path below. */}
+      <div data-tauri-drag-region className="flex shrink-0 items-center gap-2">
+        {sidebarToggle}
+        <h1 data-tauri-drag-region className="min-w-0 flex-1 truncate px-1.5 text-[15px] font-semibold">
+          {title}
+        </h1>
+        <label className="glass flex h-9 w-[180px] min-w-[110px] items-center gap-1.5 rounded-full px-3">
+          <SearchIcon size={15} className="shrink-0 text-(--muted)" />
+          <input
+            aria-label="Filter files"
+            placeholder="Filter"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            className="w-full bg-transparent text-[13px] outline-none"
+          />
+        </label>
+        <ToolbarButton
+          label={`${showLocal ? "Hide" : "Show"} local files (${isMac ? "⌘" : "Ctrl+"}L)`}
+          pressed={showLocal}
+          onClick={() => setShowLocal((shown) => !shown)}
+        >
+          <LocalPaneIcon size={17} />
+        </ToolbarButton>
+        <ToolbarButton
+          label={`${showActivity ? "Hide" : "Show"} activity${unseenProblem ? " (new errors)" : ""}`}
+          pressed={showActivity}
+          badge={unseenProblem}
+          onClick={toggleActivity}
+        >
+          <ActivityIcon size={17} />
+        </ToolbarButton>
+        <button
+          type="button"
+          aria-label="New folder"
+          title={`New folder (${shortcuts.newFolder})`}
+          onClick={() => files.newFolder("remote")}
+          className="pill glass w-8 shrink-0 justify-center p-0"
+        >
+          <NewFolderIcon size={17} />
+        </button>
+        <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass shrink-0">
+          <UploadIcon />
+          Upload
+        </button>
+        <button
+          type="button"
+          disabled={selectedRemote.length === 0}
+          title="Save to your Downloads folder"
+          onClick={() => void download(selectedRemote, false)}
+          className="pill shrink-0 bg-(--accent) text-white shadow-[0_6px_16px_rgb(3_105_161/0.35)] hover:bg-(--accent-hover) disabled:opacity-40 disabled:shadow-none"
+        >
+          <DownloadIcon />
+          {selectedRemote.length > 1 ? `Download ${plural(selectedRemote.length, "item")}` : "Download"}
+        </button>
+      </div>
+
       <div ref={panesRef} className="flex min-h-0 flex-1">
         {showLocal && (
           <>
             <div className="flex min-w-[220px] flex-col gap-2.5" style={{ flex: `${localShare} 1 0` }}>
               <div data-tauri-drag-region className="flex items-center gap-2">
-                {sidebarToggle}
                 <HistoryButtons directory={local} />
                 <Breadcrumbs label={thisComputer} crumbs={local.listing?.crumbs ?? []} onOpen={local.open} />
               </div>
@@ -295,7 +358,7 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
                 min={20}
                 max={80}
                 step={5}
-                grip={false}
+                look="line"
                 perPixel={() => 100 / Math.max(1, (panesRef.current?.clientWidth ?? 1) - 44)}
                 onChange={setLocalShare}
                 onReset={() => setLocalShare(DEFAULT_LOCAL_SHARE)}
@@ -329,58 +392,9 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
           className="flex min-w-[220px] flex-col gap-2.5"
           style={{ flex: `${showLocal ? 100 - localShare : 100} 1 0` }}
         >
-          <div data-tauri-drag-region className="flex flex-wrap items-center gap-2">
-            {!showLocal && sidebarToggle}
+          <div data-tauri-drag-region className="flex items-center gap-2">
             <HistoryButtons directory={remote} />
             <Breadcrumbs label={title} crumbs={remote.listing?.crumbs ?? []} onOpen={remote.open} />
-            <label className="glass flex h-9 w-[180px] items-center gap-1.5 rounded-full px-3">
-              <SearchIcon size={15} className="shrink-0 text-(--muted)" />
-              <input
-                aria-label="Filter files"
-                placeholder="Filter"
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-                className="w-full bg-transparent text-[13px] outline-none"
-              />
-            </label>
-            <ToolbarButton
-              label={`${showLocal ? "Hide" : "Show"} local files (${isMac ? "⌘" : "Ctrl+"}L)`}
-              pressed={showLocal}
-              onClick={() => setShowLocal((shown) => !shown)}
-            >
-              <LocalPaneIcon size={17} />
-            </ToolbarButton>
-            <ToolbarButton
-              label={`${showActivity ? "Hide" : "Show"} activity${unseenProblem ? " (new errors)" : ""}`}
-              pressed={showActivity}
-              badge={unseenProblem}
-              onClick={toggleActivity}
-            >
-              <ActivityIcon size={17} />
-            </ToolbarButton>
-            <button
-              type="button"
-              aria-label="New folder"
-              title={`New folder (${shortcuts.newFolder})`}
-              onClick={() => files.newFolder("remote")}
-              className="pill glass w-8 justify-center p-0"
-            >
-              <NewFolderIcon size={17} />
-            </button>
-            <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass">
-              <UploadIcon />
-              Upload
-            </button>
-            <button
-              type="button"
-              disabled={selectedRemote.length === 0}
-              title="Save to your Downloads folder"
-              onClick={() => void download(selectedRemote, false)}
-              className="pill bg-(--accent) text-white shadow-[0_6px_16px_rgb(3_105_161/0.35)] hover:bg-(--accent-hover) disabled:opacity-40 disabled:shadow-none"
-            >
-              <DownloadIcon />
-              {selectedRemote.length > 1 ? `Download ${plural(selectedRemote.length, "item")}` : "Download"}
-            </button>
           </div>
           <FilePane
             pane="remote"
@@ -575,7 +589,7 @@ function ToolbarButton({
       aria-pressed={pressed}
       title={label}
       onClick={onClick}
-      className={`pill glass relative w-8 justify-center p-0 ${pressed ? "text-(--accent)" : ""}`}
+      className={`pill glass relative w-8 shrink-0 justify-center p-0 ${pressed ? "text-(--accent)" : ""}`}
     >
       {children}
       {badge && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-(--danger)" />}

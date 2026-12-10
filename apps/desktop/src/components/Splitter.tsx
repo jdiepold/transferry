@@ -14,8 +14,11 @@ interface Props {
   onChange: (value: number) => void;
   /** On double-click, back to the default size. */
   onReset?: () => void;
-  /** Hide the line that shows on hover, for a handle that sits behind other controls. */
-  grip?: boolean;
+  /**
+   * `handle` draws a short grip in the middle; `line` draws a hairline along the whole handle,
+   * for a handle with other controls on top of it.
+   */
+  look?: "handle" | "line";
   className?: string;
 }
 
@@ -30,7 +33,7 @@ export function Splitter({
   step,
   onChange,
   onReset,
-  grip = true,
+  look = "handle",
   className = "",
 }: Props) {
   const vertical = orientation === "vertical";
@@ -95,14 +98,18 @@ export function Splitter({
         vertical ? "cursor-col-resize" : "cursor-row-resize"
       } ${className}`}
     >
-      {grip && (
-        <span
-          aria-hidden="true"
-          className={`rounded-full bg-(--accent) opacity-0 transition-opacity group-hover:opacity-40 group-focus-visible:opacity-70 group-active:opacity-70 ${
-            vertical ? "h-10 w-[3px]" : "h-[3px] w-10"
-          }`}
-        />
-      )}
+      <span
+        aria-hidden="true"
+        className={`rounded-full transition-colors ${
+          look === "line"
+            ? `bg-(--line) group-hover:bg-(--accent)/50 group-focus-visible:bg-(--accent) group-active:bg-(--accent) ${
+                vertical ? "h-full w-0.5" : "h-0.5 w-full"
+              }`
+            : `bg-(--faint)/50 group-hover:bg-(--accent)/60 group-focus-visible:bg-(--accent) group-active:bg-(--accent) ${
+                vertical ? "h-10 w-1" : "h-1 w-10"
+              }`
+        }`}
+      />
     </div>
   );
 }
