@@ -2,13 +2,7 @@ import { useState } from "react";
 import { type Connection, errorMessage, type SavedServer } from "../lib/api";
 import { ContextMenu } from "./ContextMenu";
 import { ArrowRightIcon, PlusIcon, PowerIcon, ServerIcon, SidebarIcon } from "./Icons";
-import { isMac, sidebarShortcut } from "./layout";
-
-/**
- * Room for the window buttons, which `trafficLightPosition` in tauri.conf.json
- * places inside the sidebar, centered on the toolbar row.
- */
-const TRAFFIC_LIGHT_CLEARANCE = 48;
+import { sidebarShortcut } from "./layout";
 
 interface Props {
   connections: Connection[];
@@ -47,18 +41,25 @@ export function Sidebar({
   return (
     <aside
       data-tauri-drag-region
-      className="glass relative flex w-[224px] shrink-0 flex-col rounded-2xl px-2.5 pb-3.5"
-      style={{ paddingTop: isMac ? TRAFFIC_LIGHT_CLEARANCE : 14 }}
+      className="glass relative mt-11.5 flex w-[224px] shrink-0 flex-col rounded-2xl px-2.5 pt-3.5 pb-3.5"
     >
-      <button
-        type="button"
-        aria-label={`Hide sidebar (${sidebarShortcut})`}
-        title={`Hide sidebar (${sidebarShortcut})`}
-        onClick={onCollapse}
-        className="pill absolute top-2.5 right-2 w-8 justify-center p-0 text-(--muted) hover:bg-(--hover) hover:text-(--text)"
+      {/* The panel starts below a row that lines up with the toolbar next to it, so the window buttons
+          (`trafficLightPosition` in tauri.conf.json) sit on that row and not on the panel's edge.
+          The bottom margin is the 10px gap plus the panel's border. */}
+      <div
+        data-tauri-drag-region
+        className="absolute inset-x-0 bottom-full mb-[11px] flex h-9 items-center justify-end px-1"
       >
-        <SidebarIcon size={17} />
-      </button>
+        <button
+          type="button"
+          aria-label={`Hide sidebar (${sidebarShortcut})`}
+          title={`Hide sidebar (${sidebarShortcut})`}
+          onClick={onCollapse}
+          className="pill w-8 justify-center p-0 text-(--muted) hover:bg-(--hover) hover:text-(--text)"
+        >
+          <SidebarIcon size={17} />
+        </button>
+      </div>
 
       <h2 className="mx-2 mb-1.5 text-[11px] font-semibold tracking-wider text-(--muted) uppercase">Connections</h2>
       <nav aria-label="Open connections" className="flex flex-col gap-0.5">
