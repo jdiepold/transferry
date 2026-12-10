@@ -1,7 +1,8 @@
 import { useState } from "react";
-import type { Connection, SavedServer } from "../lib/api";
+import { createPortal } from "react-dom";
+import { type Connection, errorMessage, type SavedServer } from "../lib/api";
 import { ContextMenu } from "./ContextMenu";
-import { ArrowRightIcon, PowerIcon, ServerIcon, ServersIcon, SidebarIcon } from "./Icons";
+import { ArrowRightIcon, PlusIcon, PowerIcon, ServerIcon, SidebarIcon } from "./Icons";
 import { sidebarShortcut } from "./layout";
 
 interface Props {
@@ -12,10 +13,11 @@ interface Props {
   connectingId: string | null;
   onActivate: (sessionId: number) => void;
   onDisconnect: (sessionId: number) => void;
-  /** Connects to this saved server; the server manager only appears when it needs input. */
+  /** Connects to this saved server; a popover next to its row asks for anything still missing. */
   onConnectTo: (serverId: string) => void;
-  /** Opens the server manager, with this saved server selected when given. */
-  onOpenManager: (serverId?: string) => void;
+  /** Opens the settings of this saved server, or of a new one without an id. */
+  onEdit: (serverId?: string) => void;
+  onRemove: (serverId: string) => Promise<void>;
   onCollapse: () => void;
 }
 
@@ -27,9 +29,11 @@ export function Sidebar({
   onActivate,
   onDisconnect,
   onConnectTo,
-  onOpenManager,
+  onEdit,
+  onRemove,
   onCollapse,
 }: Props) {
+  const [removing, setRemoving] = useState<SavedServer | null>(null);
   // A click only selects: connecting is always deliberate (double-click, Enter, the menu or the connect button).
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ serverId: string; x: number; y: number } | null>(null);
@@ -110,6 +114,7 @@ export function Sidebar({
               return (
                 <li
                   key={server.id}
+                  data-server-row={server.id}
                   className={`group flex items-center rounded-[10px] ${selected ? "bg-(--hover)" : "hover:bg-(--hover)"}`}
                 >
                   <button
@@ -158,9 +163,9 @@ export function Sidebar({
       )}
 
       <div data-tauri-drag-region className="flex-1" />
-      <button type="button" onClick={() => onOpenManager()} className="pill glass w-full justify-center">
-        <ServersIcon size={15} />
-        Server manager
+      <button type="button" onClick={() => onEdit()} className="pill glass w-full justify-center">
+        <PlusIcon size={15} />
+        New server…
       </button>
       {menu && (
         <ContextMenu
@@ -173,10 +178,91 @@ export function Sidebar({
               disabled: menu.serverId === connectingId,
               onSelect: () => onConnectTo(menu.serverId),
             },
-            { label: "Edit…", onSelect: () => onOpenManager(menu.serverId) },
+            { label: "Edit…", onSelect: () => onEdit(menu.serverId) },
+            "separator",
+            {
+              label: "Remove…",
+              danger: true,
+              disabled: menu.serverId === connectingId,
+              onSelect: () => setRemoving(servers.find((server) => server.id === menu.serverId) ?? null),
+            },
           ]}
         />
       )}
+      {removing && <RemoveServerDialog server={removing} onRemove={onRemove} onClose={() => setRemoving(null)} />}
     </aside>
+  );
+}
+
+function RemoveServerDialog({
+  server,
+  onRemove,
+  onClose,
+}: {
+  server: SavedServer;
+  onRemove: (serverId: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const name = server.name || server.host;
+
+  async function remove() {
+    setBusy(true);
+    try {
+      await onRemove(server.id);
+      onClose();
+    } catch (caught) {
+      setError(errorMessage(caught));
+      setBusy(false);
+    }
+  }
+
+  // In the body, like the context menu: inside the frosted sidebar it would only cover the sidebar.
+  return createPortal(
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/20 p-6">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="remove-server-title"
+        aria-describedby="remove-server-description"
+        onKeyDown={(event) => event.key === "Escape" && onClose()}
+        className="card flex w-[380px] flex-col gap-3 rounded-[20px] p-[22px]"
+      >
+        <h2 id="remove-server-title" className="text-[17px] font-semibold wrap-anywhere">
+          Remove “{name}”?
+        </h2>
+        <p id="remove-server-description" className="text-[13px] leading-normal text-(--muted)">
+          It disappears from your saved servers, together with any password or passphrase saved for it. Nothing changes
+          on the server itself.
+        </p>
+        {error && (
+          <p role="alert" className="rounded-[10px] bg-red-500/10 p-3 text-[13px] wrap-anywhere text-(--danger)">
+            {error}
+          </p>
+        )}
+        <div className="mt-1 flex justify-end gap-2">
+          {/* Removing cannot be undone, so Enter must not do it. */}
+          <button
+            type="button"
+            // biome-ignore lint/a11y/noAutofocus: the safe choice takes the focus in a confirmation.
+            autoFocus
+            onClick={onClose}
+            className="pill h-[30px] bg-(--hover) hover:bg-(--line)"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void remove()}
+            className="pill h-[30px] bg-(--danger) text-white hover:opacity-90 disabled:opacity-50"
+          >
+            Remove
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
