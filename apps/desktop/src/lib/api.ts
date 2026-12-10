@@ -29,9 +29,10 @@ export interface ConnectRequest {
   host: string;
   port: number;
   username: string;
+  auth: AuthMethod;
   /** Leave out to use the password the keychain holds for `serverId`. */
   password?: string;
-  /** Signs in with this private key instead of a password. `~/` stands for the home folder. */
+  /** The private key for `keyFile`. `~/` stands for the home folder. */
   keyFile?: string;
   /** Leave out to use the passphrase the keychain holds for `serverId`, if the key is encrypted. */
   passphrase?: string;
@@ -42,7 +43,18 @@ export interface ConnectRequest {
   replaceFingerprint?: string;
 }
 
-export type AuthMethod = "password" | "keyFile";
+/** `agent` signs in with the keys of the running SSH agent. */
+export type AuthMethod = "password" | "keyFile" | "agent";
+
+/** A `Host` of `~/.ssh/config`, with the settings `ssh <alias>` would use. */
+export interface SshConfigHost {
+  alias: string;
+  hostName: string | null;
+  user: string | null;
+  port: number | null;
+  /** As written in the config, e.g. `~/.ssh/id_ed25519`. */
+  identityFile: string | null;
+}
 
 /** A secret the system keychain can hold for a saved server. */
 export type Secret = "password" | "passphrase";
@@ -140,6 +152,7 @@ export const api = {
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
   listServers: () => invoke<SavedServer[]>("list_servers"),
   saveServers: (servers: SavedServer[]) => invoke<void>("save_servers", { servers }),
+  listSshConfigHosts: () => invoke<SshConfigHost[]>("list_ssh_config_hosts"),
   /** Stores the secret in the system keychain. It is never handed back to the frontend. */
   saveSecret: (serverId: string, secret: Secret, value: string) =>
     invoke<void>("save_secret", { serverId, secret, value }),

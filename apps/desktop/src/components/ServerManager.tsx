@@ -10,12 +10,15 @@ import {
   isCommandError,
   type SavedServer,
   type Session,
+  type SshConfigHost,
 } from "../lib/api";
 import { ChangedHostKeyPrompt, UnknownHostPrompt } from "./HostKeyPrompts";
 import { ArrowLeftIcon, PlusIcon, ServerIcon } from "./Icons";
 import { isMac } from "./layout";
 
 export const NEW_SERVER = "new";
+/** Selects a host of `~/.ssh/config`, which opens as a new server filled in from it. */
+const SSH_HOST = "ssh:";
 
 /** What the system calls the place passwords are kept. */
 const keychain = isMac ? "Keychain" : navigator.userAgent.includes("Windows") ? "Credential Manager" : "keyring";
@@ -24,7 +27,7 @@ interface Props {
   servers: SavedServer[];
   storageError: string | null;
   connections: Connection[];
-  /** A saved server's id, or `NEW_SERVER`. */
+  /** A saved server's id, `NEW_SERVER`, or an ssh config host. */
   selected: string;
   onSelect: (selected: string) => void;
   onSave: (server: SavedServer) => Promise<void>;
@@ -51,6 +54,16 @@ export function ServerManager({
   onBack,
 }: Props) {
   const server = servers.find((candidate) => candidate.id === selected) ?? null;
+  const [sshHosts, setSshHosts] = useState<SshConfigHost[]>([]);
+  useEffect(() => {
+    // A config that cannot be read only means there is nothing to offer.
+    api.listSshConfigHosts().then(setSshHosts, () => setSshHosts([]));
+  }, []);
+  // Hosts already saved under their alias are not offered again.
+  const offered = sshHosts.filter((host) => !servers.some((saved) => saved.name === host.alias));
+  const sshHost = selected.startsWith(SSH_HOST)
+    ? sshHosts.find((host) => SSH_HOST + host.alias === selected)
+    : undefined;
   const connectionOf = (id: string) => connections.find((connection) => connection.serverId === id);
 
   return (
@@ -111,6 +124,33 @@ export function ServerManager({
             {servers.length === 0 && selected !== NEW_SERVER && (
               <li className="px-2 py-1 text-xs text-(--muted)">No saved servers yet.</li>
             )}
+            {offered.length > 0 && (
+              <li className="mt-3 mb-0.5 px-2 text-[11px] font-medium text-(--muted)">From ~/.ssh/config</li>
+            )}
+            {offered.map((host) => (
+              <li key={host.alias}>
+                <button
+                  type="button"
+                  aria-current={SSH_HOST + host.alias === selected}
+                  onClick={() => onSelect(SSH_HOST + host.alias)}
+                  className={`flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left ${
+                    SSH_HOST + host.alias === selected ? "bg-(--accent-soft)" : "hover:bg-(--hover)"
+                  }`}
+                >
+                  <ServerIcon size={18} className="shrink-0 text-(--muted)" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium">{host.alias}</span>
+                    <span className="block truncate text-[11px] text-(--muted)">
+                      {address({
+                        username: host.user ?? "",
+                        host: host.hostName ?? host.alias,
+                        port: host.port ?? 22,
+                      }).replace(/^@/, "")}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
           </ul>
 
           {onBack && (
@@ -125,6 +165,7 @@ export function ServerManager({
           // A fresh form for every selection, so edits never carry over to another server.
           key={selected}
           server={server}
+          template={sshHost && fromSshConfig(sshHost)}
           connection={server ? connectionOf(server.id) : undefined}
           storageError={storageError}
           onSave={onSave}
@@ -154,8 +195,22 @@ interface Fields {
   keyFile: string;
 }
 
+/** A new server filled in the way `ssh <alias>` would connect. */
+function fromSshConfig(host: SshConfigHost): Fields {
+  return {
+    name: host.alias,
+    host: host.hostName ?? host.alias,
+    port: host.port ?? 22,
+    username: host.user ?? "",
+    // Without an IdentityFile, ssh offers the agent's keys, so that is the closest match.
+    auth: host.identityFile ? "keyFile" : "agent",
+    keyFile: host.identityFile ?? "",
+  };
+}
+
 function ServerDetails({
   server,
+  template,
   connection,
   storageError,
   onSave,
@@ -166,6 +221,8 @@ function ServerDetails({
   onDisconnect,
 }: {
   server: SavedServer | null;
+  /** Prefills a new server. */
+  template?: Fields;
   connection: Connection | undefined;
   storageError: string | null;
   onSave: (server: SavedServer) => Promise<void>;
@@ -184,14 +241,16 @@ function ServerDetails({
         auth: server.auth ?? "password",
         keyFile: server.keyFile ?? "",
       }
-    : { name: "", host: "", port: 22, username: "", auth: "password", keyFile: "" };
+    : (template ?? { name: "", host: "", port: 22, username: "", auth: "password", keyFile: "" });
   const [fields, setFields] = useState<Fields>(initial);
   // The password or the key's passphrase, whichever the picked method needs.
   const [secret, setSecret] = useState("");
   const [addToSaved, setAddToSaved] = useState(true);
   const usesKey = fields.auth === "keyFile";
+  const usesAgent = fields.auth === "agent";
   const secretKind = usesKey ? "passphrase" : "password";
-  const isSaved = (auth: AuthMethod) => (auth === "keyFile" ? server?.passphraseSaved : server?.passwordSaved) ?? false;
+  const isSaved = (auth: AuthMethod) =>
+    (auth === "keyFile" ? server?.passphraseSaved : auth === "password" ? server?.passwordSaved : false) ?? false;
   const secretSaved = isSaved(fields.auth);
   // Opt-in: a secret only goes to the keychain when the user asks for it.
   const [saveSecret, setSaveSecret] = useState(isSaved(initial.auth));
@@ -271,9 +330,9 @@ function ServerDetails({
           port: saved.port,
           username: saved.username,
           serverId: saved.id,
-          ...(usesKey
-            ? { keyFile: saved.keyFile, passphrase: secret === "" ? undefined : secret }
-            : { password: usesSavedSecret ? undefined : secret }),
+          auth: fields.auth,
+          ...(usesKey && { keyFile: saved.keyFile, passphrase: secret === "" ? undefined : secret }),
+          ...(fields.auth === "password" && { password: usesSavedSecret ? undefined : secret }),
           ...confirmed,
         });
       } catch (caught) {
@@ -333,7 +392,13 @@ function ServerDetails({
             {isNew ? "New server" : title || "Unnamed server"}
           </h2>
           <p className="text-[13px] text-(--muted)">
-            {connection ? "Connected." : isNew ? "Connect to an SFTP server." : "SFTP server."}
+            {connection
+              ? "Connected."
+              : template
+                ? "From ~/.ssh/config. Save it to keep it."
+                : isNew
+                  ? "Connect to an SFTP server."
+                  : "SFTP server."}
           </p>
         </div>
 
@@ -380,6 +445,7 @@ function ServerDetails({
                   [
                     ["password", "Password"],
                     ["keyFile", "Key file"],
+                    ["agent", "SSH agent"],
                   ] as const
                 ).map(([method, label]) => (
                   <label
@@ -421,23 +487,29 @@ function ServerDetails({
                 </button>
               </div>
             )}
-            <Input
-              ref={secretInput}
-              label={usesKey ? "Passphrase" : "Password"}
-              type="password"
-              autoComplete={usesKey ? "off" : "current-password"}
-              autoFocus={!isNew && !usesKey && !secretSaved}
-              placeholder={
-                secretSaved && saveSecret ? `Saved in ${keychain}` : usesKey ? "Only if the key has one" : undefined
-              }
-              hint={
-                secretSaved && saveSecret
-                  ? `Leave empty to use the saved ${secretKind}, or type a new one to replace it.`
-                  : undefined
-              }
-              value={secret}
-              onChange={(event) => setSecret(event.target.value)}
-            />
+            {usesAgent ? (
+              <p className="text-[12px] text-(--muted)">
+                Tries the keys the running SSH agent holds. Add a key with <code>ssh-add</code>.
+              </p>
+            ) : (
+              <Input
+                ref={secretInput}
+                label={usesKey ? "Passphrase" : "Password"}
+                type="password"
+                autoComplete={usesKey ? "off" : "current-password"}
+                autoFocus={!isNew && !usesKey && !secretSaved}
+                placeholder={
+                  secretSaved && saveSecret ? `Saved in ${keychain}` : usesKey ? "Only if the key has one" : undefined
+                }
+                hint={
+                  secretSaved && saveSecret
+                    ? `Leave empty to use the saved ${secretKind}, or type a new one to replace it.`
+                    : undefined
+                }
+                value={secret}
+                onChange={(event) => setSecret(event.target.value)}
+              />
+            )}
           </>
         )}
         {isNew && (
@@ -446,7 +518,7 @@ function ServerDetails({
             Add to saved servers
           </label>
         )}
-        {!connection && (!isNew || addToSaved) && (
+        {!connection && !usesAgent && (!isNew || addToSaved) && (
           <label className="flex items-center gap-2 text-[13px]">
             <input type="checkbox" checked={saveSecret} onChange={(event) => setSaveSecret(event.target.checked)} />
             Save {secretKind} in {keychain}

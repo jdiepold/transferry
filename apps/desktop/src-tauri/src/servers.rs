@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
+use transferry_sftp::{default_ssh_config, read_ssh_config};
 
 use crate::error::CommandError;
 
@@ -37,6 +38,41 @@ pub enum AuthMethod {
     #[default]
     Password,
     KeyFile,
+    /// The keys of the running SSH agent.
+    Agent,
+}
+
+/// A `Host` of `~/.ssh/config`, offered in the server manager as a server to add.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHost {
+    alias: String,
+    host_name: Option<String>,
+    user: Option<String>,
+    port: Option<u16>,
+    identity_file: Option<String>,
+}
+
+/// The hosts of `~/.ssh/config`; none when there is no such file.
+#[tauri::command]
+pub async fn list_ssh_config_hosts() -> Result<Vec<SshConfigHost>, CommandError> {
+    let Some(path) = default_ssh_config() else {
+        return Ok(Vec::new());
+    };
+    let hosts =
+        tauri::async_runtime::spawn_blocking(move || read_ssh_config(&path).map_err(|error| file_error(&path, error)))
+            .await
+            .map_err(|error| CommandError::other(error.to_string()))??;
+    Ok(hosts
+        .into_iter()
+        .map(|host| SshConfigHost {
+            alias: host.alias,
+            host_name: host.host_name,
+            user: host.user,
+            port: host.port,
+            identity_file: host.identity_file,
+        })
+        .collect())
 }
 
 #[derive(Serialize, Deserialize)]
