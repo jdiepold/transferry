@@ -77,6 +77,15 @@ impl Backend for SftpBackend {
         Ok(metadata(&attributes))
     }
 
+    async fn symlink_metadata(&self, path: &RemotePath) -> Result<Metadata> {
+        let attributes = self
+            .sftp
+            .symlink_metadata(path.as_str())
+            .await
+            .map_err(|error| sftp_error(path, error))?;
+        Ok(metadata(&attributes))
+    }
+
     async fn open_read(&self, path: &RemotePath, offset: u64) -> Result<BoxReader> {
         let mut file = self
             .sftp
@@ -97,8 +106,16 @@ impl Backend for SftpBackend {
                     .open_with_flags(path.as_str(), OpenFlags::WRITE | OpenFlags::CREATE)
                     .await
             }
+            WriteMode::CreateNew => {
+                self.sftp
+                    .open_with_flags(path.as_str(), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE)
+                    .await
+            }
         };
-        let mut file = file.map_err(|error| sftp_error(path, error))?;
+        let mut file = match file {
+            Ok(file) => file,
+            Err(error) => return Err(self.creation_error(path, error).await),
+        };
 
         // OpenSSH ignores the APPEND flag for positioned writes, so seek explicitly.
         if mode == WriteMode::Append {
@@ -109,10 +126,10 @@ impl Backend for SftpBackend {
     }
 
     async fn create_dir(&self, path: &RemotePath) -> Result<()> {
-        self.sftp
-            .create_dir(path.as_str())
-            .await
-            .map_err(|error| sftp_error(path, error))
+        match self.sftp.create_dir(path.as_str()).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.creation_error(path, error).await),
+        }
     }
 
     async fn remove_file(&self, path: &RemotePath) -> Result<()> {
@@ -130,6 +147,13 @@ impl Backend for SftpBackend {
     }
 
     async fn rename(&self, from: &RemotePath, to: &RemotePath) -> Result<()> {
+        // SFTPv3 leaves it to the server whether an existing target is replaced
+        // (OpenSSH refuses, others overwrite), so check first. A rename that only
+        // changes the case would find itself on a case-insensitive file system.
+        let case_change = from.as_str().eq_ignore_ascii_case(to.as_str());
+        if !case_change && self.sftp.symlink_metadata(to.as_str()).await.is_ok() {
+            return Err(Error::AlreadyExists(to.clone()));
+        }
         self.sftp
             .rename(from.as_str(), to.as_str())
             .await
@@ -143,6 +167,18 @@ impl Backend for SftpBackend {
             .disconnect(Disconnect::ByApplication, "", "en")
             .await
             .map_err(|error| Error::Connection(error.to_string()))
+    }
+}
+
+impl SftpBackend {
+    /// SFTPv3 has no status code for an existing target: OpenSSH reports a
+    /// generic failure, so look whether something is in the way.
+    async fn creation_error(&self, path: &RemotePath, error: SftpError) -> Error {
+        let generic = matches!(&error, SftpError::Status(status) if status.status_code == StatusCode::Failure);
+        if generic && self.sftp.symlink_metadata(path.as_str()).await.is_ok() {
+            return Error::AlreadyExists(path.clone());
+        }
+        sftp_error(path, error)
     }
 }
 

@@ -107,6 +107,13 @@ export const WarningIcon = (props: IconProps) => (
   </Icon>
 );
 
+export const NewFolderIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    <path d="M12 10.5v5M9.5 13h5" />
+  </Icon>
+);
+
 export const ActivityIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M3 12h4l3-7 4 14 3-7h4" />

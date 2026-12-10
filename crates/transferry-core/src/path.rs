@@ -73,6 +73,11 @@ impl RemotePath {
         }
     }
 
+    /// Whether `self` lies somewhere below `directory`. A path is not inside itself.
+    pub fn is_inside(&self, directory: &RemotePath) -> bool {
+        self != directory && (directory.is_root() || self.0.starts_with(&format!("{directory}/")))
+    }
+
     pub fn is_root(&self) -> bool {
         self.0 == "/"
     }
@@ -130,5 +135,15 @@ mod tests {
         assert_eq!(RemotePath::parse("/var").unwrap().parent(), Some(RemotePath::root()));
         assert_eq!(RemotePath::root().parent(), None);
         assert_eq!(RemotePath::root().file_name(), None);
+    }
+
+    #[test]
+    fn is_inside_compares_whole_segments() {
+        let path = |path: &str| RemotePath::parse(path).unwrap();
+        assert!(path("/var/www/index.html").is_inside(&path("/var")));
+        assert!(path("/var").is_inside(&RemotePath::root()));
+        assert!(!path("/var").is_inside(&path("/var")));
+        assert!(!path("/variable").is_inside(&path("/var")));
+        assert!(!path("/var").is_inside(&path("/var/www")));
     }
 }
