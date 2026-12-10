@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type MenuItem =
   | { label: string; shortcut?: string; danger?: boolean; disabled?: boolean; onSelect: () => void }
@@ -9,12 +9,14 @@ interface Props {
   y: number;
   items: MenuItem[];
   onClose: () => void;
+  /** The button that opened the menu: pressing it again toggles the menu instead of reopening it. */
+  anchor?: RefObject<HTMLElement | null>;
 }
 
 const EDGE = 8;
 
 /** A right-click menu at the pointer, kept inside the window. */
-export function ContextMenu({ x, y, items, onClose }: Props) {
+export function ContextMenu({ x, y, items, onClose, anchor }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: x, top: y });
 
@@ -31,7 +33,9 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
 
   useEffect(() => {
     const close = (event: Event) => {
-      if (!(event.target instanceof Node && ref.current?.contains(event.target))) onClose();
+      const inside = (element: HTMLElement | null | undefined) =>
+        event.target instanceof Node && element?.contains(event.target);
+      if (!inside(ref.current) && !inside(anchor?.current)) onClose();
     };
     window.addEventListener("pointerdown", close, true);
     window.addEventListener("blur", onClose);
@@ -41,7 +45,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
       window.removeEventListener("blur", onClose);
       window.removeEventListener("resize", onClose);
     };
-  }, [onClose]);
+  }, [onClose, anchor]);
 
   function onKeyDown(event: KeyboardEvent) {
     if (event.key === "Escape") {
