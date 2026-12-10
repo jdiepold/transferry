@@ -296,9 +296,16 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
   const sidebarToggle = !sidebarOpen && (
     <>
       {isMac && <span data-tauri-drag-region className="shrink-0" style={{ width: TRAFFIC_LIGHT_INSET }} />}
-      <ToolbarButton label={`Show sidebar (${sidebarShortcut})`} pressed={false} onClick={onShowSidebar}>
+      {/* Styled like the sidebar's own toggle, so it reads as part of the window chrome next to the window buttons. */}
+      <button
+        type="button"
+        aria-label={`Show sidebar (${sidebarShortcut})`}
+        title={`Show sidebar (${sidebarShortcut})`}
+        onClick={onShowSidebar}
+        className="pill w-8 shrink-0 justify-center p-0 text-(--muted) hover:bg-(--hover) hover:text-(--text)"
+      >
         <SidebarIcon size={17} />
-      </ToolbarButton>
+      </button>
     </>
   );
   // The bottom panel's limit depends on the window height, so re-render when it changes.

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { type Connection, errorMessage, type SavedServer } from "../lib/api";
 import { ContextMenu } from "./ContextMenu";
 import { ArrowRightIcon, PlusIcon, PowerIcon, ServerIcon, SidebarIcon } from "./Icons";
-import { sidebarShortcut } from "./layout";
+import { isMac, sidebarShortcut, TRAFFIC_LIGHT_INSET } from "./layout";
 
 interface Props {
   connections: Connection[];
@@ -46,11 +46,13 @@ export function Sidebar({
     >
       {/* The panel starts below a row that lines up with the toolbar next to it, so the window buttons
           (`trafficLightPosition` in tauri.conf.json) sit on that row and not on the panel's edge.
-          The bottom margin is the 10px gap plus the panel's border. */}
+          The toggle follows them at the same spot as when the sidebar is hidden. The offsets make up
+          for the panel's border; the bottom margin is the 10px gap. */}
       <div
         data-tauri-drag-region
-        className="absolute inset-x-0 bottom-full mb-[11px] flex h-9 items-center justify-end px-1"
+        className="absolute -left-px right-0 bottom-full mb-[11px] flex h-9 items-center gap-2"
       >
+        {isMac && <span data-tauri-drag-region className="shrink-0" style={{ width: TRAFFIC_LIGHT_INSET }} />}
         <button
           type="button"
           aria-label={`Hide sidebar (${sidebarShortcut})`}
