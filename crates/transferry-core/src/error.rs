@@ -22,6 +22,11 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     Authentication(String),
 
+    /// The private key is encrypted and its passphrase is missing or wrong.
+    /// Kept apart from `Authentication` so callers can ask for the passphrase.
+    #[error("{0}")]
+    KeyPassphrase(String),
+
     /// The server has never been seen before. The user has to compare the
     /// fingerprint and explicitly trust it before connecting.
     #[error("unknown host key {fingerprint}")]

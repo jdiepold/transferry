@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use transferry_core::{Backend, EntryKind, Error, RemotePath};
-use transferry_sftp::{Auth, SftpBackend, SftpConfig};
+use transferry_sftp::{Auth, SftpBackend, SftpConfig, key_needs_passphrase};
 use transferry_transfer::{OnConflict, Transfer, TransferEvent, Transfers};
 use url::Url;
 
@@ -170,7 +170,14 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
     let auth = match &cli.identity {
         Some(path) => Auth::PrivateKey {
             path: path.clone(),
-            passphrase: None,
+            passphrase: if key_needs_passphrase(path)? {
+                Some(rpassword::prompt_password(format!(
+                    "Passphrase for {}: ",
+                    path.display()
+                ))?)
+            } else {
+                None
+            },
         },
         None => Auth::Password(match std::env::var("TRANSFERRY_PASSWORD") {
             Ok(password) => password,

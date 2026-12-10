@@ -4,6 +4,8 @@
 mod backend;
 mod connect;
 mod host_key;
+mod key;
 
 pub use backend::SftpBackend;
 pub use connect::{Auth, SftpConfig};
+pub use key::key_needs_passphrase;
