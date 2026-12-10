@@ -79,9 +79,9 @@ export function ServerManager({
   const connectionOf = (id: string) => connections.find((connection) => connection.serverId === id);
 
   return (
-    <div hidden={hidden} className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
-      {/* The title bar is hidden on macOS; this strip keeps the window draggable. */}
-      <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-10" />
+    <div hidden={hidden} className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-14 pb-4">
+      {/* The title bar is hidden on macOS; this strip keeps the window draggable and clear of the window buttons. */}
+      <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-14" />
 
       <div className="card flex h-full max-h-[560px] w-full max-w-[860px] overflow-hidden rounded-[22px]">
         <aside aria-label="Saved servers" className="flex w-[250px] shrink-0 flex-col border-r border-(--line) p-3">

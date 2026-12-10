@@ -323,8 +323,9 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
       hidden={!active}
       className="flex min-w-0 flex-1 flex-col gap-2.5 [&[hidden]]:hidden"
     >
-      {/* Actions for the whole connection; each pane shows its own path below. */}
-      <div data-tauri-drag-region className="flex shrink-0 items-center gap-2">
+      {/* Actions for the whole connection; each pane shows its own path below.
+          The top margin centers the row on the window buttons and the sidebar's toggle. */}
+      <div data-tauri-drag-region className="mt-2 flex shrink-0 items-center gap-2">
         {sidebarToggle}
         <h1 data-tauri-drag-region className="min-w-0 flex-1 truncate px-1.5 text-[15px] font-semibold">
           {title}

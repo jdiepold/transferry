@@ -6,7 +6,9 @@ import { isMac, sidebarShortcut } from "./layout";
 
 /**
  * Room for the window buttons, which `trafficLightPosition` in tauri.conf.json
- * places inside the sidebar, centered on the toolbar row.
+ * places inside the sidebar, centered on the toggle button and the toolbar row
+ * (36px from the top of the window). AppKit centers the buttons vertically in a
+ * title bar of their height plus `y`, so `y` is about twice that line minus 15.
  */
 const TRAFFIC_LIGHT_CLEARANCE = 48;
 
