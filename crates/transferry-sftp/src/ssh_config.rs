@@ -454,8 +454,10 @@ mod tests {
             Some(home.join(".bitwarden-ssh-agent.sock"))
         );
         assert_eq!(agent_socket("/tmp/agent").unwrap(), Some(PathBuf::from("/tmp/agent")));
-        assert_eq!(agent_socket("$HOME").unwrap(), Some(home.clone()));
-        assert_eq!(agent_socket("${HOME}").unwrap(), Some(home));
+        // PATH is set on every platform; HOME is not set on Windows.
+        let path = PathBuf::from(std::env::var_os("PATH").unwrap());
+        assert_eq!(agent_socket("$PATH").unwrap(), Some(path.clone()));
+        assert_eq!(agent_socket("${PATH}").unwrap(), Some(path));
         assert!(agent_socket("$TRANSFERRY_UNSET_VARIABLE").is_err());
         assert!(agent_socket("none").is_err());
     }
