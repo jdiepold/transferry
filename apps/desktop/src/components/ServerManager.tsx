@@ -34,6 +34,9 @@ interface Props {
   connectRequest: { serverId: string } | null;
   onConnectTo: (serverId: string) => void;
   onConnectRequestHandled: () => void;
+  /** Kept mounted but out of sight while the sidebar connects; `onNeedsInput` asks to be shown. */
+  hidden?: boolean;
+  onNeedsInput: () => void;
   onSave: (server: SavedServer) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onConnected: (connection: Connection) => void;
@@ -53,6 +56,8 @@ export function ServerManager({
   connectRequest,
   onConnectTo,
   onConnectRequestHandled,
+  hidden,
+  onNeedsInput,
   onSave,
   onRemove,
   onConnected,
@@ -74,7 +79,7 @@ export function ServerManager({
   const connectionOf = (id: string) => connections.find((connection) => connection.serverId === id);
 
   return (
-    <div className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
+    <div hidden={hidden} className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
       {/* The title bar is hidden on macOS; this strip keeps the window draggable. */}
       <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-10" />
 
@@ -178,6 +183,7 @@ export function ServerManager({
           storageError={storageError}
           connectRequest={connectRequest?.serverId === server?.id ? connectRequest : null}
           onConnectRequestHandled={onConnectRequestHandled}
+          onNeedsInput={onNeedsInput}
           onSave={onSave}
           onRemove={async (id) => {
             await onRemove(id);
@@ -227,6 +233,7 @@ function ServerDetails({
   storageError,
   connectRequest,
   onConnectRequestHandled,
+  onNeedsInput,
   onSave,
   onRemove,
   onCreated,
@@ -241,6 +248,7 @@ function ServerDetails({
   storageError: string | null;
   connectRequest: { serverId: string } | null;
   onConnectRequestHandled: () => void;
+  onNeedsInput: () => void;
   onSave: (server: SavedServer) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onCreated: (id: string) => void;
@@ -326,13 +334,16 @@ function ServerDetails({
     if (typeof path === "string") set("keyFile", path);
   }
 
-  async function run(task: () => Promise<void>) {
+  /** Resolves to whether the task went through; the form shows why it did not. */
+  async function run(task: () => Promise<void>): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
       await task();
+      return true;
     } catch (caught) {
       setError(isCommandError(caught) ? caught : { kind: "other", message: String(caught) });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -393,7 +404,11 @@ function ServerDetails({
     if (!connectRequest || connectRequest === handledRequest.current) return;
     handledRequest.current = connectRequest;
     onConnectRequestHandled();
-    if (canConnectRightAway && complete && !busy) void connect();
+    if (canConnectRightAway && complete && !busy) {
+      void connect().then((connected) => connected || onNeedsInput());
+    } else {
+      onNeedsInput();
+    }
   });
 
   function submit(event: FormEvent) {

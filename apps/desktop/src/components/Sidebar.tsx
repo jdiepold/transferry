@@ -12,6 +12,8 @@ interface Props {
   connections: Connection[];
   activeId: number | null;
   servers: SavedServer[];
+  /** The saved server being connected to, if any. */
+  connectingId: string | null;
   onActivate: (sessionId: number) => void;
   onDisconnect: (sessionId: number) => void;
   /** Opens the server manager with this saved server selected and connects, if its password is saved. */
@@ -24,6 +26,7 @@ export function Sidebar({
   connections,
   activeId,
   servers,
+  connectingId,
   onActivate,
   onDisconnect,
   onConnectTo,
@@ -97,12 +100,18 @@ export function Sidebar({
               <li key={server.id}>
                 <button
                   type="button"
-                  title={`Connect to ${server.name || server.host}…`}
+                  title={`Connect to ${server.name || server.host}`}
+                  disabled={server.id === connectingId}
                   onClick={() => onConnectTo(server.id)}
-                  className="flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left hover:bg-(--hover)"
+                  className="flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left hover:bg-(--hover) disabled:hover:bg-transparent"
                 >
                   <ServerIcon size={18} className="shrink-0 text-(--faint)" />
                   <span className="min-w-0 flex-1 truncate text-[13px]">{server.name || server.host}</span>
+                  {server.id === connectingId && (
+                    <span role="status" className="shrink-0 text-[11px] text-(--muted)">
+                      Connecting…
+                    </span>
+                  )}
                 </button>
               </li>
             ))}
