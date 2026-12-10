@@ -22,6 +22,7 @@ import {
   ForwardIcon,
   LocalPaneIcon,
   NewFolderIcon,
+  RefreshIcon,
   SearchIcon,
   SidebarIcon,
   UploadIcon,
@@ -32,7 +33,9 @@ import { Splitter } from "./Splitter";
 import { TransferList } from "./TransferList";
 
 const thisComputer = isMac ? "This Mac" : navigator.userAgent.includes("Windows") ? "This PC" : "This computer";
-const shortcuts = isMac ? { delete: "⌘⌫", newFolder: "⇧⌘N" } : { delete: "Del", newFolder: "Ctrl+Shift+N" };
+const shortcuts = isMac
+  ? { delete: "⌘⌫", newFolder: "⇧⌘N", refresh: "⌘R" }
+  : { delete: "Del", newFolder: "Ctrl+Shift+N", refresh: "Ctrl+R" };
 
 const DEFAULT_LOCAL_SHARE = 50;
 const DEFAULT_BOTTOM_HEIGHT = 210;
@@ -213,7 +216,7 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
       { label: "New File…", onSelect: () => files.newFile(pane) },
     ];
     if (!onEntry || selected.length === 0) {
-      return [...create, "separator", { label: "Refresh", onSelect: directory.reload }];
+      return [...create, "separator", { label: "Refresh", shortcut: shortcuts.refresh, onSelect: directory.reload }];
     }
     const single = selected.length === 1 ? selected[0] : null;
     const items: MenuItem[] = [];
@@ -263,10 +266,17 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
     setMenu({ pane, onEntry: entry !== null, x, y });
 
   const openLocal = local.open;
+  const reloadRemote = remote.reload;
+  const reloadLocal = local.reload;
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isShortcut(event, "l")) {
+      // Also keeps the webview from reloading the whole app, which it does on these keys by default.
+      if (isShortcut(event, "r") || event.key === "F5") {
+        event.preventDefault();
+        reloadRemote();
+        if (showLocal) reloadLocal();
+      } else if (isShortcut(event, "l")) {
         event.preventDefault();
         setShowLocal((shown) => !shown);
       } else if (isShortcut(event, "o")) {
@@ -280,7 +290,7 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, localPath, openLocal]);
+  }, [active, localPath, openLocal, showLocal, reloadRemote, reloadLocal]);
 
   // With the sidebar hidden, the toolbar makes room for the window buttons and gets the button to bring it back.
   const sidebarToggle = !sidebarOpen && (
@@ -537,6 +547,7 @@ function useSelection(path: string | undefined) {
   return [selected, (next: Set<string>) => setState({ path, selected: next })] as const;
 }
 
+/** Back, forward and refresh for one pane. */
 function HistoryButtons({ directory }: { directory: Directory }) {
   return (
     <div className="glass flex shrink-0 rounded-full p-0.5">
@@ -557,6 +568,15 @@ function HistoryButtons({ directory }: { directory: Directory }) {
         className="pill w-8 justify-center p-0 disabled:text-(--faint)"
       >
         <ForwardIcon />
+      </button>
+      <button
+        type="button"
+        aria-label="Refresh"
+        title={`Refresh (${shortcuts.refresh})`}
+        onClick={directory.reload}
+        className="pill w-8 justify-center p-0"
+      >
+        <RefreshIcon className={`shrink-0 ${directory.loading ? "animate-spin" : ""}`} />
       </button>
     </div>
   );

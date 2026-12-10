@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { type Crumb, type DirEntry, errorMessage } from "../lib/api";
-import { sortEntries } from "../lib/format";
 
 export interface Listing {
   path: string;
@@ -30,7 +29,7 @@ export function useDirectory(load: (path: string | undefined) => Promise<Listing
     load(requested)
       .then((result) => {
         if (!current) return;
-        setListing({ ...result, entries: sortEntries(result.entries) });
+        setListing(result);
         setError(null);
       })
       .catch((caught) => current && setError(errorMessage(caught)))

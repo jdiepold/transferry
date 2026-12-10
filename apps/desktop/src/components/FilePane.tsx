@@ -1,10 +1,12 @@
 import { type CSSProperties, type KeyboardEvent, type PointerEvent, useMemo, useRef } from "react";
 import type { Directory } from "../hooks/useDirectory";
 import type { PaneId } from "../hooks/useDragAndDrop";
+import { usePersistentState } from "../hooks/usePersistentState";
 import { useVirtualRows } from "../hooks/useVirtualRows";
 import type { DirEntry } from "../lib/api";
-import { formatDate, formatPermissions, formatSize } from "../lib/format";
-import { FileIcon, FolderIcon } from "./Icons";
+import { formatDate, formatPermissions, formatSize, NAME_ORDER, type SortKey, sortEntries } from "../lib/format";
+import { ChevronDownIcon, FileIcon, FolderIcon } from "./Icons";
+import { Splitter } from "./Splitter";
 
 interface Props {
   pane: PaneId;
@@ -32,6 +34,15 @@ const ROW_HEIGHT = 30;
 /** The list's top padding (`py-1`), above the first row. */
 const LIST_INSET = 4;
 
+type SizedColumn = Exclude<SortKey, "name">;
+/** Widths in pixels; the name column takes the rest. */
+const DEFAULT_WIDTHS: Record<SizedColumn, number> = { size: 88, modified: 150, permissions: 104 };
+const WIDTH_LIMITS: Record<SizedColumn, [number, number]> = {
+  size: [56, 160],
+  modified: [80, 260],
+  permissions: [80, 160],
+};
+
 export function FilePane({
   pane,
   label,
@@ -50,19 +61,66 @@ export function FilePane({
   const anchor = useRef<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const { listing, error, loading } = directory;
+  const [order, setOrder] = usePersistentState(`files.${pane}.sort`, NAME_ORDER);
+  const [widths, setWidths] = usePersistentState(`layout.${pane}.columns`, DEFAULT_WIDTHS);
+  const sorted = useMemo(() => sortEntries(listing?.entries ?? [], order), [listing, order]);
   const needle = filter.trim().toLowerCase();
   const visible = useMemo(
-    () => (listing?.entries ?? []).filter((entry) => entry.name.toLowerCase().includes(needle)),
-    [listing, needle],
+    () => (needle ? sorted.filter((entry) => entry.name.toLowerCase().includes(needle)) : sorted),
+    [sorted, needle],
   );
   const rows = useVirtualRows(list, visible.length, ROW_HEIGHT, LIST_INSET);
+  const width = (column: SizedColumn) => `${widths[column] ?? DEFAULT_WIDTHS[column]}px`;
   // Narrow panes, e.g. a resized local pane, show only name and size.
   const columns = {
-    "--wide-columns": showPermissions ? "minmax(0,1fr) 88px 150px 104px" : "minmax(0,1fr) 80px 136px",
-    "--narrow-columns": "minmax(0,1fr) 72px",
+    "--wide-columns": `minmax(0,1fr) ${width("size")} ${width("modified")}${showPermissions ? ` ${width("permissions")}` : ""}`,
+    "--narrow-columns": `minmax(0,1fr) ${width("size")}`,
   } as CSSProperties;
+
+  // A first click sorts names A to Z and everything else largest or newest first, like Finder.
+  const sortBy = (key: SortKey) =>
+    setOrder(order.key === key ? { key, descending: !order.descending } : { key, descending: key !== "name" });
+
+  function header(key: SortKey, title: string, className = "") {
+    const active = order.key === key;
+    const sizedColumn = key === "name" ? null : key;
+    const [min, max] = sizedColumn ? WIDTH_LIMITS[sizedColumn] : [0, 0];
+    return (
+      <div className={`relative flex min-w-0 ${key === "size" ? "justify-end" : ""} ${className}`}>
+        <button
+          type="button"
+          title={`Sort by ${title.toLowerCase()}`}
+          aria-label={active ? `${title}, sorted ${order.descending ? "descending" : "ascending"}` : `Sort by ${title}`}
+          onClick={() => sortBy(key)}
+          className={`flex min-w-0 items-center gap-1 hover:text-(--text) ${active ? "text-(--text)" : ""} ${
+            key === "size" ? "flex-row-reverse" : ""
+          }`}
+        >
+          <span className="truncate">{title}</span>
+          {active && <ChevronDownIcon size={11} className={`shrink-0 ${order.descending ? "" : "rotate-180"}`} />}
+        </button>
+        {sizedColumn && (
+          // On the column's left edge: the name column fills the rest, so each boundary follows the pointer.
+          <Splitter
+            orientation="vertical"
+            label={`Resize ${title.toLowerCase()} column`}
+            value={widths[sizedColumn] ?? DEFAULT_WIDTHS[sizedColumn]}
+            min={min}
+            max={max}
+            step={8}
+            perPixel={() => -1}
+            look="line"
+            onChange={(next) => setWidths((current) => ({ ...current, [sizedColumn]: Math.round(next) }))}
+            onReset={() => setWidths((current) => ({ ...current, [sizedColumn]: DEFAULT_WIDTHS[sizedColumn] }))}
+            className="absolute -inset-y-2.5 -left-[11px] w-2.5"
+          />
+        )}
+      </div>
+    );
+  }
   const gridColumns = "grid-cols-(--narrow-columns) @min-[360px]:grid-cols-(--wide-columns)";
   const wideOnly = "hidden @min-[360px]:block";
+  const wideHeader = "hidden @min-[360px]:flex";
 
   function select(entry: DirEntry, event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) {
     const toggle = event.metaKey || event.ctrlKey;
@@ -168,10 +226,10 @@ export function FilePane({
         className={`grid gap-3 border-b border-(--line) px-[18px] py-2.5 text-[11px] font-semibold text-(--muted) ${gridColumns}`}
         style={columns}
       >
-        <span>Name</span>
-        <span className="text-right">Size</span>
-        <span className={wideOnly}>Modified</span>
-        {showPermissions && <span className={wideOnly}>Permissions</span>}
+        {header("name", "Name")}
+        {header("size", "Size")}
+        {header("modified", "Modified", wideHeader)}
+        {showPermissions && header("permissions", "Permissions", wideHeader)}
       </div>
 
       <div
