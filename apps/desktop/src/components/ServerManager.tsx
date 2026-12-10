@@ -384,9 +384,9 @@ function ServerDetails({
       if (isNew) onCreated(saved.id);
     });
 
-  // A key file may need no passphrase, and when it does, the error puts the cursor in its field. Without a saved
-  // password there is nothing to connect with yet; the password field has the focus instead.
-  const canConnectRightAway = (usesKey || usesSavedSecret) && !connection;
+  // The agent needs nothing typed. A key file may need no passphrase, and when it does, the error puts the cursor in
+  // its field. Without a saved password there is nothing to connect with yet; the password field has the focus instead.
+  const canConnectRightAway = (usesAgent || usesKey || usesSavedSecret) && !connection;
   const handledRequest = useRef<{ serverId: string } | null>(null);
   useEffect(() => {
     // The ref keeps React's development double-run of effects from connecting twice.
