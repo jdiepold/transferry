@@ -1,0 +1,141 @@
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+use crate::error::CommandError;
+
+const FILE_NAME: &str = "servers.json";
+const FILE_VERSION: u32 = 1;
+
+/// A server in the server manager. Secrets never go in here; see ADR 0003.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedServer {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ServersFile {
+    version: u32,
+    servers: Vec<SavedServer>,
+}
+
+#[tauri::command]
+pub async fn list_servers(app: AppHandle) -> Result<Vec<SavedServer>, CommandError> {
+    let path = servers_file(&app)?;
+    tauri::async_runtime::spawn_blocking(move || read_servers(&path))
+        .await
+        .map_err(|error| CommandError::other(error.to_string()))?
+}
+
+/// Replaces the whole list, so the order the frontend keeps is the order on disk.
+#[tauri::command]
+pub async fn save_servers(servers: Vec<SavedServer>, app: AppHandle) -> Result<(), CommandError> {
+    let path = servers_file(&app)?;
+    tauri::async_runtime::spawn_blocking(move || write_servers(&path, servers))
+        .await
+        .map_err(|error| CommandError::other(error.to_string()))?
+}
+
+fn servers_file(app: &AppHandle) -> Result<PathBuf, CommandError> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| CommandError::other(format!("could not find the settings folder: {error}")))?;
+    Ok(dir.join(FILE_NAME))
+}
+
+fn read_servers(path: &Path) -> Result<Vec<SavedServer>, CommandError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(file_error(path, error)),
+    };
+    let file: ServersFile = serde_json::from_str(&text).map_err(|error| file_error(path, error))?;
+    if file.version > FILE_VERSION {
+        return Err(CommandError::other(format!(
+            "{} was written by a newer version of Transferry",
+            path.display()
+        )));
+    }
+    Ok(file.servers)
+}
+
+fn write_servers(path: &Path, servers: Vec<SavedServer>) -> Result<(), CommandError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|error| file_error(dir, error))?;
+    }
+    let file = ServersFile {
+        version: FILE_VERSION,
+        servers,
+    };
+    let text = serde_json::to_string_pretty(&file).map_err(|error| file_error(path, error))?;
+    // Write next to the file and rename, so a crash mid-write cannot leave a truncated list behind.
+    let partial = path.with_extension("json.partial");
+    fs::write(&partial, text).map_err(|error| file_error(&partial, error))?;
+    fs::rename(&partial, path).map_err(|error| file_error(path, error))
+}
+
+fn file_error(path: &Path, error: impl std::fmt::Display) -> CommandError {
+    CommandError::other(format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("transferry-servers-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn server(id: &str) -> SavedServer {
+        SavedServer {
+            id: id.into(),
+            name: format!("Server {id}"),
+            host: "example.com".into(),
+            port: 22,
+            username: "alice".into(),
+        }
+    }
+
+    #[test]
+    fn missing_file_means_no_servers() {
+        let dir = scratch_dir("missing");
+        assert_eq!(read_servers(&dir.join(FILE_NAME)).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn round_trips_and_creates_the_folder() {
+        let dir = scratch_dir("round-trip");
+        let path = dir.join("nested").join(FILE_NAME);
+        let servers = vec![server("b"), server("a")];
+
+        write_servers(&path, servers.clone()).unwrap();
+        assert_eq!(read_servers(&path).unwrap(), servers);
+
+        write_servers(&path, vec![server("c")]).unwrap();
+        assert_eq!(read_servers(&path).unwrap(), vec![server("c")]);
+        assert!(!path.with_extension("json.partial").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_file_from_a_newer_version() {
+        let dir = scratch_dir("newer");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        fs::write(&path, r#"{"version": 99, "servers": []}"#).unwrap();
+
+        assert!(read_servers(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

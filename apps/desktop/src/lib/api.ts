@@ -36,10 +36,26 @@ export interface ConnectRequest {
   replaceFingerprint?: string;
 }
 
+/** A server in the server manager. Passwords are never part of it. */
+export interface SavedServer {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+}
+
 export interface Session {
   id: number;
   label: string;
   home: string;
+}
+
+/** An open session as the app shows it, linked to the saved server it was opened from. */
+export interface Connection {
+  session: Session;
+  serverId: string | null;
+  title: string;
 }
 
 export interface CommandError {
@@ -84,6 +100,8 @@ export type TransferUpdate = { sessionId: number; id: number } & (
 export const api = {
   connect: (request: ConnectRequest) => invoke<Session>("connect", { request }),
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
+  listServers: () => invoke<SavedServer[]>("list_servers"),
+  saveServers: (servers: SavedServer[]) => invoke<void>("save_servers", { servers }),
   listDirectory: (sessionId: number, path: string) => invoke<DirEntry[]>("list_directory", { sessionId, path }),
   /** The home folder when `path` is not given. */
   listLocalDirectory: (path?: string) => invoke<LocalDirectory>("list_local_directory", { path: path ?? null }),

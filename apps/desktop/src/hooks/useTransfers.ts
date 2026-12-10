@@ -24,8 +24,8 @@ export interface TransferItem {
 
 const keyOf = (update: { sessionId: number; id: number }) => `${update.sessionId}:${update.id}`;
 
-/** The transfer list, built from the backend's `transfer` events. */
-export function useTransfers(onFinished: (item: TransferItem) => void) {
+/** The transfer list of one connection, built from the backend's `transfer` events. */
+export function useTransfers(sessionId: number, onFinished: (item: TransferItem) => void) {
   const [items, setItems] = useState<TransferItem[]>([]);
   // Updated synchronously, so consecutive events in one tick build on each other.
   const itemsRef = useRef<TransferItem[]>([]);
@@ -39,6 +39,7 @@ export function useTransfers(onFinished: (item: TransferItem) => void) {
 
   useEffect(() => {
     const unlisten = api.onTransfer((update) => {
+      if (update.sessionId !== sessionId) return;
       const next = applyUpdate(itemsRef.current, update, performance.now());
       commit(next);
       if (update.type === "finished") {
@@ -49,7 +50,7 @@ export function useTransfers(onFinished: (item: TransferItem) => void) {
     return () => {
       void unlisten.then((stop) => stop());
     };
-  }, [commit]);
+  }, [sessionId, commit]);
 
   const update = (key: string, change: Partial<TransferItem>) =>
     commit(itemsRef.current.map((item) => (item.key === key ? { ...item, ...change } : item)));

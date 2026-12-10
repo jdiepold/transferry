@@ -2,6 +2,7 @@ import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { type Directory, useDirectory } from "../hooks/useDirectory";
 import { type PaneId, useFileDrop, usePaneDrag } from "../hooks/useDragAndDrop";
+import { usePersistentState } from "../hooks/usePersistentState";
 import { useTransfers } from "../hooks/useTransfers";
 import { api, type Crumb, type DirEntry, errorMessage, type Session } from "../lib/api";
 import { localName, localParent, plural, remoteCrumbs, remoteParent } from "../lib/format";
@@ -15,27 +16,37 @@ import {
   ForwardIcon,
   LocalPaneIcon,
   SearchIcon,
-  ServerIcon,
+  SidebarIcon,
   UploadIcon,
 } from "./Icons";
+import { isMac, isShortcut, sidebarShortcut, TRAFFIC_LIGHT_INSET } from "./layout";
+import { Splitter } from "./Splitter";
 import { TransferList } from "./TransferList";
 
-const isMac = navigator.userAgent.includes("Mac");
-/**
- * Room for the window buttons, which `trafficLightPosition` in tauri.conf.json
- * places inside the sidebar, centered on the toolbar row.
- */
-const TRAFFIC_LIGHT_CLEARANCE = 48;
 const thisComputer = isMac ? "This Mac" : navigator.userAgent.includes("Windows") ? "This PC" : "This computer";
+
+const DEFAULT_LOCAL_SHARE = 50;
+const DEFAULT_TRANSFERS_HEIGHT = 210;
+const MIN_TRANSFERS_HEIGHT = 96;
+const MIN_FILES_HEIGHT = 200;
 
 interface Props {
   session: Session;
-  onDisconnect: () => void;
+  /** The saved server's name, or the host. */
+  title: string;
+  /** Only the active workspace is shown and reacts to shortcuts and dropped files; the others keep their state. */
+  active: boolean;
+  sidebarOpen: boolean;
+  onShowSidebar: () => void;
 }
 
-export function Workspace({ session, onDisconnect }: Props) {
-  const host = session.label.split("@").pop() ?? session.label;
+export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }: Props) {
   const [showLocal, setShowLocal] = useState(false);
+  // In percent of the width both panes share.
+  const [localShare, setLocalShare] = usePersistentState("layout.localShare", DEFAULT_LOCAL_SHARE);
+  const [transfersHeight, setTransfersHeight] = usePersistentState("layout.transfersHeight", DEFAULT_TRANSFERS_HEIGHT);
+  const panesRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
   const [filter, setFilter] = useState("");
   const [conflict, setConflict] = useState<PendingConflict | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -57,8 +68,7 @@ export function Workspace({ session, onDisconnect }: Props) {
 
   // Refresh a pane once uploads or downloads into the folder it shows have finished.
   const reloadTimers = useRef<Partial<Record<PaneId, number>>>({});
-  const transfers = useTransfers((item) => {
-    if (item.sessionId !== session.id) return;
+  const transfers = useTransfers(session.id, (item) => {
     const pane: PaneId | null =
       item.direction === "upload" && remoteParent(item.remote) === remotePath
         ? "remote"
@@ -112,6 +122,7 @@ export function Workspace({ session, onDisconnect }: Props) {
   const selectedLocal = (local.listing?.entries ?? []).filter((entry) => localSelection.has(entry.path));
 
   const fileDropOver = useFileDrop((paths, pane) => {
+    if (!active) return;
     if (pane === "remote" || (pane === null && !showLocal)) void upload(paths);
   });
   const paneDrag = usePaneDrag((entries, from, to) => {
@@ -124,15 +135,28 @@ export function Workspace({ session, onDisconnect }: Props) {
     (paneDrag.drag !== null && paneDrag.drag.source !== pane && paneDrag.drag.over === pane);
 
   useEffect(() => {
+    if (!active) return;
     const toggle = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() === "l" && (event.metaKey || event.ctrlKey)) {
+      if (isShortcut(event, "l")) {
         event.preventDefault();
         setShowLocal((shown) => !shown);
       }
     };
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
-  }, []);
+  }, [active]);
+
+  // With the sidebar hidden, the leftmost toolbar makes room for the window buttons and gets the button to bring it back.
+  const sidebarToggle = !sidebarOpen && (
+    <>
+      {isMac && <span data-tauri-drag-region className="shrink-0" style={{ width: TRAFFIC_LIGHT_INSET }} />}
+      <ToolbarButton label={`Show sidebar (${sidebarShortcut})`} pressed={false} onClick={onShowSidebar}>
+        <SidebarIcon size={17} />
+      </ToolbarButton>
+    </>
+  );
+  const maxTransfersHeight = () =>
+    Math.max(MIN_TRANSFERS_HEIGHT, (workspaceRef.current?.clientHeight ?? 600) - MIN_FILES_HEIGHT);
 
   async function chooseFilesToUpload() {
     const paths = await pickFiles({ multiple: true, title: "Upload files" });
@@ -140,141 +164,157 @@ export function Workspace({ session, onDisconnect }: Props) {
   }
 
   return (
-    <div className="flex h-full gap-2.5 p-2.5">
-      <aside
-        data-tauri-drag-region
-        className="glass flex w-[224px] shrink-0 flex-col rounded-2xl px-2.5 pb-3.5"
-        style={{ paddingTop: isMac ? TRAFFIC_LIGHT_CLEARANCE : 14 }}
-      >
-        <h2 className="mx-2 mb-1.5 text-[11px] font-semibold tracking-wider text-(--muted) uppercase">Connections</h2>
-        <nav aria-label="Open connections">
-          <div className="flex items-center gap-2.5 rounded-[10px] bg-(--accent-soft) p-2">
-            <ServerIcon size={18} className="shrink-0 text-(--accent)" />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-medium">{host}</span>
-              <span className="block truncate text-[11px] text-(--muted)">{session.label}</span>
-            </span>
-            <span role="img" aria-label="Connected" className="size-2 shrink-0 rounded-full bg-green-600" />
-          </div>
-        </nav>
-        <div data-tauri-drag-region className="flex-1" />
-        <button type="button" onClick={onDisconnect} className="pill glass w-full justify-center">
-          Disconnect
-        </button>
-      </aside>
-
-      <section className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <div className="flex min-h-0 flex-1">
-          {showLocal && (
-            <>
-              <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-                <div data-tauri-drag-region className="flex items-center gap-2">
-                  <HistoryButtons directory={local} />
-                  <Breadcrumbs label={thisComputer} crumbs={local.listing?.crumbs ?? []} onOpen={local.open} />
-                </div>
-                <FilePane
-                  pane="local"
-                  label={thisComputer}
-                  directory={local}
-                  selection={localSelection}
-                  onSelectionChange={setLocalSelection}
-                  highlighted={isTarget("local")}
-                  onDragOut={(entries, x, y) => paneDrag.start("local", entries, x, y)}
-                />
+    <section
+      ref={workspaceRef}
+      aria-label={title}
+      hidden={!active}
+      className="flex min-w-0 flex-1 flex-col gap-2.5 [&[hidden]]:hidden"
+    >
+      <div ref={panesRef} className="flex min-h-0 flex-1">
+        {showLocal && (
+          <>
+            <div className="flex min-w-[220px] flex-col gap-2.5" style={{ flex: `${localShare} 1 0` }}>
+              <div data-tauri-drag-region className="flex items-center gap-2">
+                {sidebarToggle}
+                <HistoryButtons directory={local} />
+                <Breadcrumbs label={thisComputer} crumbs={local.listing?.crumbs ?? []} onOpen={local.open} />
               </div>
-              <div className="flex w-11 shrink-0 flex-col items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  aria-label="Upload selection"
-                  title="Upload selection"
-                  disabled={selectedLocal.length === 0}
-                  onClick={() => void upload(selectedLocal.map((entry) => entry.path))}
-                  className="pill glass w-[34px] justify-center p-0 text-(--accent) disabled:opacity-40"
-                >
-                  <ArrowRightIcon />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Download selection"
-                  title="Download selection"
-                  disabled={selectedRemote.length === 0}
-                  onClick={() => void download(selectedRemote, true)}
-                  className="pill glass w-[34px] justify-center p-0 text-(--accent) disabled:opacity-40"
-                >
-                  <ArrowLeftIcon />
-                </button>
-              </div>
-            </>
-          )}
-
-          <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-            <div data-tauri-drag-region className="flex flex-wrap items-center gap-2">
-              <HistoryButtons directory={remote} />
-              <Breadcrumbs label={host} crumbs={remote.listing?.crumbs ?? []} onOpen={remote.open} />
-              <label className="glass flex h-9 w-[180px] items-center gap-1.5 rounded-full px-3">
-                <SearchIcon size={15} className="shrink-0 text-(--muted)" />
-                <input
-                  aria-label="Filter files"
-                  placeholder="Filter"
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
-                  className="w-full bg-transparent text-[13px] outline-none"
-                />
-              </label>
-              <ToolbarButton
-                label={`${showLocal ? "Hide" : "Show"} local files (${isMac ? "⌘" : "Ctrl+"}L)`}
-                pressed={showLocal}
-                onClick={() => setShowLocal((shown) => !shown)}
+              <FilePane
+                pane="local"
+                label={thisComputer}
+                directory={local}
+                selection={localSelection}
+                onSelectionChange={setLocalSelection}
+                highlighted={isTarget("local")}
+                onDragOut={(entries, x, y) => paneDrag.start("local", entries, x, y)}
+              />
+            </div>
+            <div className="relative flex w-11 shrink-0 flex-col items-center justify-center gap-2.5">
+              {/* The gap between the panes is the handle; the buttons sit on top of it. */}
+              <Splitter
+                orientation="vertical"
+                label="Resize local and server files"
+                value={localShare}
+                min={20}
+                max={80}
+                step={5}
+                grip={false}
+                perPixel={() => 100 / Math.max(1, (panesRef.current?.clientWidth ?? 1) - 44)}
+                onChange={setLocalShare}
+                onReset={() => setLocalShare(DEFAULT_LOCAL_SHARE)}
+                className="absolute inset-0"
+              />
+              <button
+                type="button"
+                aria-label="Upload selection"
+                title="Upload selection"
+                disabled={selectedLocal.length === 0}
+                onClick={() => void upload(selectedLocal.map((entry) => entry.path))}
+                className="pill glass relative w-[34px] justify-center p-0 text-(--accent) disabled:opacity-40"
               >
-                <LocalPaneIcon size={17} />
-              </ToolbarButton>
-              <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass">
-                <UploadIcon />
-                Upload
+                <ArrowRightIcon />
               </button>
               <button
                 type="button"
+                aria-label="Download selection"
+                title="Download selection"
                 disabled={selectedRemote.length === 0}
-                title="Save to your Downloads folder"
-                onClick={() => void download(selectedRemote, false)}
-                className="pill bg-(--accent) text-white shadow-[0_6px_16px_rgb(3_105_161/0.35)] hover:bg-(--accent-hover) disabled:opacity-40 disabled:shadow-none"
+                onClick={() => void download(selectedRemote, true)}
+                className="pill glass relative w-[34px] justify-center p-0 text-(--accent) disabled:opacity-40"
               >
-                <DownloadIcon />
-                {selectedRemote.length > 1 ? `Download ${plural(selectedRemote.length, "item")}` : "Download"}
+                <ArrowLeftIcon />
               </button>
             </div>
-            <FilePane
-              pane="remote"
-              label={host}
-              directory={remote}
-              filter={filter}
-              selection={remoteSelection}
-              onSelectionChange={setRemoteSelection}
-              showPermissions={!showLocal}
-              dropHint={remotePath && `Drop files here to upload them to ${remotePath}`}
-              highlighted={isTarget("remote")}
-              onDragOut={(entries, x, y) => paneDrag.start("remote", entries, x, y)}
-            />
-          </div>
-        </div>
-
-        {notice && (
-          <div role="alert" className="glass flex items-center gap-3 rounded-2xl px-4 py-2.5 text-[13px]">
-            <span className="flex-1 wrap-anywhere text-(--danger)">{notice}</span>
-            <button type="button" onClick={() => setNotice(null)} className="pill h-[26px] text-xs hover:bg-(--hover)">
-              Dismiss
-            </button>
-          </div>
+          </>
         )}
 
-        <TransferList
-          items={transfers.items}
-          onPause={transfers.pause}
-          onCancel={transfers.cancel}
-          onResume={transfers.resume}
-          onClearFinished={transfers.clearFinished}
+        <div
+          className="flex min-w-[220px] flex-col gap-2.5"
+          style={{ flex: `${showLocal ? 100 - localShare : 100} 1 0` }}
+        >
+          <div data-tauri-drag-region className="flex flex-wrap items-center gap-2">
+            {!showLocal && sidebarToggle}
+            <HistoryButtons directory={remote} />
+            <Breadcrumbs label={title} crumbs={remote.listing?.crumbs ?? []} onOpen={remote.open} />
+            <label className="glass flex h-9 w-[180px] items-center gap-1.5 rounded-full px-3">
+              <SearchIcon size={15} className="shrink-0 text-(--muted)" />
+              <input
+                aria-label="Filter files"
+                placeholder="Filter"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                className="w-full bg-transparent text-[13px] outline-none"
+              />
+            </label>
+            <ToolbarButton
+              label={`${showLocal ? "Hide" : "Show"} local files (${isMac ? "⌘" : "Ctrl+"}L)`}
+              pressed={showLocal}
+              onClick={() => setShowLocal((shown) => !shown)}
+            >
+              <LocalPaneIcon size={17} />
+            </ToolbarButton>
+            <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass">
+              <UploadIcon />
+              Upload
+            </button>
+            <button
+              type="button"
+              disabled={selectedRemote.length === 0}
+              title="Save to your Downloads folder"
+              onClick={() => void download(selectedRemote, false)}
+              className="pill bg-(--accent) text-white shadow-[0_6px_16px_rgb(3_105_161/0.35)] hover:bg-(--accent-hover) disabled:opacity-40 disabled:shadow-none"
+            >
+              <DownloadIcon />
+              {selectedRemote.length > 1 ? `Download ${plural(selectedRemote.length, "item")}` : "Download"}
+            </button>
+          </div>
+          <FilePane
+            pane="remote"
+            label={title}
+            directory={remote}
+            filter={filter}
+            selection={remoteSelection}
+            onSelectionChange={setRemoteSelection}
+            showPermissions={!showLocal}
+            dropHint={remotePath && `Drop files here to upload them to ${remotePath}`}
+            highlighted={isTarget("remote")}
+            onDragOut={(entries, x, y) => paneDrag.start("remote", entries, x, y)}
+          />
+        </div>
+      </div>
+
+      {notice && (
+        <div role="alert" className="glass flex items-center gap-3 rounded-2xl px-4 py-2.5 text-[13px]">
+          <span className="flex-1 wrap-anywhere text-(--danger)">{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="pill h-[26px] text-xs hover:bg-(--hover)">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {transfers.items.length > 0 && (
+        <Splitter
+          orientation="horizontal"
+          label="Resize transfers"
+          // Dragging down shrinks the panel below.
+          value={Math.min(transfersHeight, maxTransfersHeight())}
+          min={MIN_TRANSFERS_HEIGHT}
+          max={maxTransfersHeight()}
+          step={24}
+          perPixel={() => -1}
+          onChange={setTransfersHeight}
+          onReset={() => setTransfersHeight(DEFAULT_TRANSFERS_HEIGHT)}
+          className="-my-2.5 h-2.5"
         />
-      </section>
+      )}
+      <TransferList
+        height={Math.min(transfersHeight, maxTransfersHeight())}
+        items={transfers.items}
+        onPause={transfers.pause}
+        onCancel={transfers.cancel}
+        onResume={transfers.resume}
+        onClearFinished={transfers.clearFinished}
+      />
 
       {paneDrag.drag && (
         <div
@@ -287,7 +327,7 @@ export function Workspace({ session, onDisconnect }: Props) {
         </div>
       )}
       {conflict && <ConflictDialog conflict={conflict} />}
-    </div>
+    </section>
   );
 }
 
@@ -336,7 +376,7 @@ function Breadcrumbs({ label, crumbs, onOpen }: { label: string; crumbs: Crumb[]
   return (
     <nav
       aria-label="Path"
-      className="glass flex h-9 min-w-[200px] flex-1 items-center gap-1 overflow-hidden rounded-full px-3.5 text-[13px]"
+      className="glass flex h-9 min-w-[120px] flex-1 items-center gap-1 overflow-hidden rounded-full px-3.5 text-[13px]"
     >
       <button
         type="button"

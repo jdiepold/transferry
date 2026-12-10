@@ -2,6 +2,8 @@ import type { TransferItem } from "../hooks/useTransfers";
 import { formatDuration, formatSize } from "../lib/format";
 
 interface Props {
+  /** Of the whole panel, in pixels. */
+  height: number;
   items: TransferItem[];
   onPause: (item: TransferItem) => void;
   onCancel: (item: TransferItem) => void;
@@ -9,7 +11,7 @@ interface Props {
   onClearFinished: () => void;
 }
 
-export function TransferList({ items, onPause, onCancel, onResume, onClearFinished }: Props) {
+export function TransferList({ height, items, onPause, onCancel, onResume, onClearFinished }: Props) {
   if (items.length === 0) return null;
 
   const count = (status: TransferItem["status"]) => items.filter((item) => item.status === status).length;
@@ -25,7 +27,11 @@ export function TransferList({ items, onPause, onCancel, onResume, onClearFinish
   const hasFinished = items.some((item) => item.status !== "active" && item.status !== "queued");
 
   return (
-    <section aria-labelledby="transfers-title" className="glass rounded-2xl px-4 pt-3 pb-2">
+    <section
+      aria-labelledby="transfers-title"
+      className="glass flex shrink-0 flex-col rounded-2xl px-4 pt-3 pb-2"
+      style={{ height }}
+    >
       <div className="mb-1.5 flex items-center gap-2.5">
         <h2 id="transfers-title" className="text-[13px] font-semibold">
           Transfers
@@ -42,7 +48,7 @@ export function TransferList({ items, onPause, onCancel, onResume, onClearFinish
           </button>
         )}
       </div>
-      <ul className="max-h-[170px] overflow-y-auto">
+      <ul className="min-h-0 flex-1 overflow-y-auto">
         {items.map((item) => (
           <TransferRow key={item.key} item={item} onPause={onPause} onCancel={onCancel} onResume={onResume} />
         ))}
@@ -56,7 +62,7 @@ function TransferRow({
   onPause,
   onCancel,
   onResume,
-}: Omit<Props, "items" | "onClearFinished"> & { item: TransferItem }) {
+}: Omit<Props, "height" | "items" | "onClearFinished"> & { item: TransferItem }) {
   const tone =
     item.status === "failed" ? "text-(--danger)" : item.status === "done" ? "text-(--success)" : "text-(--accent)";
   const barTone =
