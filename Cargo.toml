@@ -23,8 +23,10 @@ transferry-testkit = { path = "crates/transferry-testkit" }
 transferry-transfer = { path = "crates/transferry-transfer", version = "0.1.0" }
 
 anyhow = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 async-trait = "0.1"
 clap = { version = "4.6", features = ["derive", "env"] }
+keyring-core = "1"
 russh = "0.66"
 russh-sftp = "4"
 rpassword = "7"
@@ -39,6 +41,8 @@ trash = "5.4"
 tokio = "1.54"
 tokio-util = "0.7.20"
 url = "2.5"
+windows-native-keyring-store = { version = "1", default-features = false }
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

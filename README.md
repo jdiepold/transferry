@@ -27,7 +27,7 @@ Transferry aims to be a file transfer client that is:
 | SFTP (password and private key, `known_hosts` verification) | 🚧 in progress |
 | Transfer queue with pause, resume and drag & drop | 🚧 in progress |
 | Folder transfers | 📋 planned |
-| Saved connections in the system keychain | 📋 planned |
+| Saved connections with passwords in the system keychain | 🚧 in progress |
 | FTP / FTPS | 📋 planned |
 | S3 and S3-compatible storage | 📋 planned |
 | Edit remote files in your local editor | 💭 idea |

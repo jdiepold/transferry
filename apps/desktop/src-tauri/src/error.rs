@@ -21,6 +21,11 @@ impl CommandError {
         Self::new("other", message.into())
     }
 
+    /// A connection that needs a password the user has not typed and the keychain does not hold.
+    pub fn password_required(message: impl Into<String>) -> Self {
+        Self::new("password_required", message.into())
+    }
+
     /// A failed operation on a local file, with the kinds the frontend tells apart.
     pub fn local(path: &Path, error: &io::Error) -> Self {
         let kind = match error.kind() {

@@ -44,6 +44,16 @@ export function useServers() {
         exists ? current.map((candidate) => (candidate.id === server.id ? server : candidate)) : [...current, server],
       );
     },
-    remove: (id: string) => commit(serversRef.current.filter((server) => server.id !== id)),
+    /** Also removes the server's password from the keychain, so nothing is left behind. */
+    remove: async (id: string) => {
+      const server = serversRef.current.find((candidate) => candidate.id === id);
+      try {
+        await api.forgetSecrets(id);
+      } catch (caught) {
+        // Without a saved password there is nothing to lose, e.g. on a system without a keychain.
+        if (server?.passwordSaved) throw caught;
+      }
+      await commit(serversRef.current.filter((candidate) => candidate.id !== id));
+    },
   };
 }
