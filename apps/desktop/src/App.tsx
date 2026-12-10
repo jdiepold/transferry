@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { isShortcut } from "./components/layout";
-import { NEW_SERVER, ServerManager } from "./components/ServerManager";
+import { ConnectPopover, NEW_SERVER, ServerManager, ServerSheet } from "./components/ServerManager";
 import { Sidebar } from "./components/Sidebar";
 import { Workspace } from "./components/Workspace";
 import { usePersistentState } from "./hooks/usePersistentState";
@@ -8,22 +8,32 @@ import { useServers } from "./hooks/useServers";
 import { api, type Connection } from "./lib/api";
 import { forgetServerFolders } from "./lib/lastFolders";
 
+/** A saved server the sidebar connects to. The popover stays hidden until it needs something typed. */
+interface PendingConnect {
+  serverId: string;
+  request: { serverId: string };
+  shown: boolean;
+  anchor: DOMRect | null;
+}
+
 export function App() {
   const servers = useServers();
   const [connections, setConnections] = useState<Connection[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
-  const [showManager, setShowManager] = useState(true);
   const [managerSelection, setManagerSelection] = useState<string | null>(null);
   // A new object for every request, so asking again for the same server connects again.
-  const [connectRequest, setConnectRequest] = useState<{ serverId: string } | null>(null);
-  // A saved server the sidebar is connecting to behind the scenes; the server manager only appears when it needs input.
-  const [connectingInBackground, setConnectingInBackground] = useState<string | null>(null);
+  const [managerRequest, setManagerRequest] = useState<{ serverId: string } | null>(null);
+  const [pending, setPending] = useState<PendingConnect | null>(null);
+  /** The server whose settings float over the connections: a saved server's id or `NEW_SERVER`. */
+  const [sheet, setSheet] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = usePersistentState("layout.sidebarOpen", true);
 
   const active = connections.find((connection) => connection.session.id === activeId);
-  const managerShown = showManager || !active;
+  // The full server manager is the start screen; once something is connected, the sheet takes its place.
+  const managerShown = !active;
   // Until the user picks something, the first saved server is ready to connect.
   const selected = managerSelection ?? servers.servers[0]?.id ?? NEW_SERVER;
+  const pendingServer = pending && servers.servers.find((server) => server.id === pending.serverId);
 
   useEffect(() => {
     if (managerShown) return;
@@ -37,25 +47,35 @@ export function App() {
     return () => window.removeEventListener("keydown", toggle);
   }, [managerShown, setSidebarOpen]);
 
-  function activate(sessionId: number) {
-    setActiveId(sessionId);
-    setShowManager(false);
+  function connected(connection: Connection) {
+    setPending(null);
+    setSheet(null);
+    setConnections((current) => [...current, connection]);
+    setActiveId(connection.session.id);
   }
 
-  function openManager(serverId?: string) {
-    if (serverId) setManagerSelection(serverId);
-    setShowManager(true);
+  function connectFromSidebar(serverId: string) {
+    setSheet(null);
+    setPending({ serverId, request: { serverId }, shown: false, anchor: null });
   }
 
-  /**
-   * Selects the server and connects right away when nothing needs typing. With `inBackground`, the server manager
-   * stays out of sight unless the server needs input, like a password or a host key confirmation.
-   */
-  function connectTo(serverId: string, inBackground = false) {
-    setManagerSelection(serverId);
-    setConnectRequest({ serverId });
-    if (inBackground) setConnectingInBackground(serverId);
-    else setShowManager(true);
+  function showPopover() {
+    setPending((current) => {
+      if (!current) return null;
+      const row = document.querySelector(`[data-server-row="${CSS.escape(current.serverId)}"]`);
+      return { ...current, shown: true, anchor: row?.getBoundingClientRect() ?? null };
+    });
+  }
+
+  function edit(serverId = NEW_SERVER) {
+    // The popover and the sheet never show together.
+    setPending(null);
+    setSheet(serverId);
+  }
+
+  async function remove(id: string) {
+    await servers.remove(id);
+    forgetServerFolders(id);
   }
 
   async function disconnect(sessionId: number) {
@@ -64,7 +84,6 @@ export function App() {
     if (sessionId === activeId) {
       // Show the next open connection, or the server manager when this was the last one.
       setActiveId(remaining[0]?.session.id ?? null);
-      if (remaining.length === 0) setShowManager(true);
     }
     // Transfers on this connection are cancelled by the backend.
     await api.disconnect(sessionId).catch(() => {});
@@ -77,11 +96,12 @@ export function App() {
           connections={connections}
           activeId={activeId}
           servers={servers.servers}
-          onActivate={activate}
+          onActivate={setActiveId}
           onDisconnect={(sessionId) => void disconnect(sessionId)}
-          connectingId={connectingInBackground}
-          onConnectTo={(serverId) => connectTo(serverId, true)}
-          onOpenManager={openManager}
+          connectingId={pending?.shown === false ? pending.serverId : null}
+          onConnectTo={connectFromSidebar}
+          onEdit={edit}
+          onRemove={remove}
           onCollapse={() => setSidebarOpen(false)}
         />
       )}
@@ -99,34 +119,50 @@ export function App() {
         />
       ))}
 
-      {(managerShown || connectingInBackground) && (
+      {managerShown && (
         <ServerManager
-          hidden={!managerShown}
-          onNeedsInput={() => {
-            setConnectingInBackground(null);
-            setShowManager(true);
-          }}
           servers={servers.servers}
           storageError={servers.error}
-          connections={connections}
           selected={selected}
           onSelect={setManagerSelection}
-          connectRequest={connectRequest}
-          onConnectTo={(serverId) => connectTo(serverId)}
-          onConnectRequestHandled={() => setConnectRequest(null)}
+          connectRequest={managerRequest}
+          onConnectTo={(serverId) => {
+            setManagerSelection(serverId);
+            setManagerRequest({ serverId });
+          }}
+          onConnectRequestHandled={() => setManagerRequest(null)}
           onSave={servers.save}
-          onRemove={async (id) => {
-            await servers.remove(id);
-            forgetServerFolders(id);
-          }}
-          onConnected={(connection) => {
-            setConnectingInBackground(null);
-            setConnections((current) => [...current, connection]);
-            activate(connection.session.id);
-          }}
-          onOpen={activate}
-          onDisconnect={(sessionId) => void disconnect(sessionId)}
-          onBack={active ? () => setShowManager(false) : undefined}
+          onRemove={remove}
+          onConnected={connected}
+        />
+      )}
+
+      {pending && pendingServer && (
+        <ConnectPopover
+          key={pending.serverId}
+          server={pendingServer}
+          anchor={pending.anchor}
+          hidden={!pending.shown}
+          connectRequest={pending.request}
+          storageError={servers.error}
+          onNeedsInput={showPopover}
+          onSave={servers.save}
+          onConnected={connected}
+          onEdit={() => edit(pending.serverId)}
+          onClose={() => setPending(null)}
+        />
+      )}
+
+      {sheet && !managerShown && (
+        <ServerSheet
+          key={sheet}
+          servers={servers.servers}
+          serverId={sheet}
+          storageError={servers.error}
+          onSave={servers.save}
+          onRemove={remove}
+          onConnected={connected}
+          onClose={() => setSheet(null)}
         />
       )}
     </div>
