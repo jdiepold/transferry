@@ -31,12 +31,21 @@ export interface ConnectRequest {
   username: string;
   /** Leave out to use the password the keychain holds for `serverId`. */
   password?: string;
+  /** Signs in with this private key instead of a password. `~/` stands for the home folder. */
+  keyFile?: string;
+  /** Leave out to use the passphrase the keychain holds for `serverId`, if the key is encrypted. */
+  passphrase?: string;
   serverId?: string;
   /** Set after the user confirmed an unknown host key. */
   trustedFingerprint?: string;
   /** Set after the user confirmed replacing a changed host key. */
   replaceFingerprint?: string;
 }
+
+export type AuthMethod = "password" | "keyFile";
+
+/** A secret the system keychain can hold for a saved server. */
+export type Secret = "password" | "passphrase";
 
 /** A server in the server manager. Passwords are never part of it, they live in the system keychain. */
 export interface SavedServer {
@@ -45,8 +54,14 @@ export interface SavedServer {
   host: string;
   port: number;
   username: string;
+  /** `password` when left out, as in lists saved before key files were supported. */
+  auth?: AuthMethod;
+  /** Kept while another method is picked, so switching back does not lose it. */
+  keyFile?: string;
   /** Whether the keychain holds this server's password. */
   passwordSaved?: boolean;
+  /** Whether the keychain holds the passphrase of this server's key file. */
+  passphraseSaved?: boolean;
 }
 
 export interface Session {
@@ -69,6 +84,7 @@ export interface CommandError {
     | "host_key"
     | "authentication"
     | "password_required"
+    | "passphrase_required"
     | "not_found"
     | "already_exists"
     | "permission_denied"
@@ -131,8 +147,9 @@ export const api = {
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
   listServers: () => invoke<SavedServer[]>("list_servers"),
   saveServers: (servers: SavedServer[]) => invoke<void>("save_servers", { servers }),
-  /** Stores the password in the system keychain. It is never handed back to the frontend. */
-  savePassword: (serverId: string, password: string) => invoke<void>("save_password", { serverId, password }),
+  /** Stores the secret in the system keychain. It is never handed back to the frontend. */
+  saveSecret: (serverId: string, secret: Secret, value: string) =>
+    invoke<void>("save_secret", { serverId, secret, value }),
   forgetSecrets: (serverId: string) => invoke<void>("forget_secrets", { serverId }),
   listDirectory: (sessionId: number, path: string) => invoke<DirEntry[]>("list_directory", { sessionId, path }),
   /**

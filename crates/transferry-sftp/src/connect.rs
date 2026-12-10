@@ -3,12 +3,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::client::{self, AuthResult};
-use russh::keys::{self, PrivateKeyWithHashAlg};
+use russh::keys::PrivateKeyWithHashAlg;
 use russh_sftp::client::SftpSession;
 use transferry_core::{Error, Result};
 
 use crate::SftpBackend;
 use crate::host_key::HostKeyVerifier;
+use crate::key::load_key;
 
 #[derive(Debug, Clone)]
 pub struct SftpConfig {
@@ -82,8 +83,7 @@ async fn authenticate(handle: &mut client::Handle<HostKeyVerifier>, config: &Sft
     let result = match &config.auth {
         Auth::Password(password) => handle.authenticate_password(&config.username, password).await,
         Auth::PrivateKey { path, passphrase } => {
-            let key = keys::load_secret_key(path, passphrase.as_deref())
-                .map_err(|error| Error::Authentication(format!("could not load {}: {error}", path.display())))?;
+            let key = load_key(path, passphrase.as_deref())?;
             let hash_alg = handle
                 .best_supported_rsa_hash()
                 .await

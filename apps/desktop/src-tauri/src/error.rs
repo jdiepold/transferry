@@ -26,6 +26,11 @@ impl CommandError {
         Self::new("password_required", message.into())
     }
 
+    /// A connection with an encrypted key file whose passphrase was neither typed nor saved.
+    pub fn passphrase_required(message: impl Into<String>) -> Self {
+        Self::new("passphrase_required", message.into())
+    }
+
     /// A failed operation on a local file, with the kinds the frontend tells apart.
     pub fn local(path: &Path, error: &io::Error) -> Self {
         let kind = match error.kind() {
@@ -67,6 +72,7 @@ impl From<Error> for CommandError {
             } => ("host_key_changed", Some(fingerprint), Some(trusted_at)),
             Error::HostKey(_) => ("host_key", None, None),
             Error::Authentication(_) => ("authentication", None, None),
+            Error::KeyPassphrase(_) => ("passphrase_required", None, None),
             Error::NotFound(_) => ("not_found", None, None),
             Error::AlreadyExists(_) => ("already_exists", None, None),
             Error::PermissionDenied(_) => ("permission_denied", None, None),

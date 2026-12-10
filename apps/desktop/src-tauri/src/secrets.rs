@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use keyring_core::{CredentialStore, Entry, Error};
+use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
 use crate::activity::{Event, Level};
@@ -11,20 +12,27 @@ const SERVICE: &str = "Transferry";
 
 /// A secret that belongs to a saved server. Entries are keyed by the server's id (ADR 0004), so renaming a
 /// server or changing its host keeps them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Secret {
     Password,
+    /// The passphrase of the server's private key file.
+    Passphrase,
 }
 
 impl Secret {
     /// Everything a server can own, so removing the server leaves nothing behind.
-    const ALL: [Secret; 1] = [Secret::Password];
+    const ALL: [Secret; 2] = [Secret::Password, Secret::Passphrase];
+
+    fn name(self) -> &'static str {
+        match self {
+            Secret::Password => "password",
+            Secret::Passphrase => "passphrase",
+        }
+    }
 
     fn account(self, server_id: &str) -> String {
-        let name = match self {
-            Secret::Password => "password",
-        };
-        format!("{server_id}/{name}")
+        format!("{server_id}/{}", self.name())
     }
 }
 
@@ -48,7 +56,7 @@ impl Secrets {
         match self.entry(server_id, secret)?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(Error::NoEntry) => Ok(None),
-            Err(error) => Err(store_error("read", error)),
+            Err(error) => Err(store_error("read", secret.name(), error)),
         }
     }
 
@@ -56,7 +64,7 @@ impl Secrets {
     pub fn set(&self, server_id: &str, secret: Secret, value: &str) -> Result<(), CommandError> {
         self.entry(server_id, secret)?
             .set_password(value)
-            .map_err(|error| store_error("save", error))
+            .map_err(|error| store_error("save", secret.name(), error))
     }
 
     /// Removes every secret of the server. Nothing stored is not an error.
@@ -64,7 +72,7 @@ impl Secrets {
         for secret in Secret::ALL {
             match self.entry(server_id, secret)?.delete_credential() {
                 Ok(()) | Err(Error::NoEntry) => {}
-                Err(error) => return Err(store_error("remove", error)),
+                Err(error) => return Err(store_error("remove", secret.name(), error)),
             }
         }
         Ok(())
@@ -76,7 +84,8 @@ impl Secrets {
             .get_or_init(|| open_native_store().map_err(|error| error.to_string()))
             .as_ref()
             .map_err(|error| CommandError::other(format!("The system keychain is not available: {error}")))?;
-        Entry::new_in_store(store, SERVICE, &secret.account(server_id)).map_err(|error| store_error("open", error))
+        Entry::new_in_store(store, SERVICE, &secret.account(server_id))
+            .map_err(|error| store_error("open", secret.name(), error))
     }
 }
 
@@ -95,23 +104,19 @@ fn open_native_store() -> keyring_core::Result<Arc<CredentialStore>> {
     Ok(zbus_secret_service_keyring_store::Store::new()?)
 }
 
-fn store_error(action: &str, error: Error) -> CommandError {
-    CommandError::other(format!(
-        "Could not {action} the password in the system keychain: {error}"
-    ))
+fn store_error(action: &str, name: &str, error: Error) -> CommandError {
+    CommandError::other(format!("Could not {action} the {name} in the system keychain: {error}"))
 }
 
-/// Remembers the password of a saved server. The frontend calls this only after the password worked.
+/// Remembers a password or key passphrase of a saved server. The frontend calls this only after it worked.
 #[tauri::command]
-pub async fn save_password(server_id: String, password: String, app: AppHandle) -> Result<(), CommandError> {
+pub async fn save_secret(server_id: String, secret: Secret, value: String, app: AppHandle) -> Result<(), CommandError> {
     let handle = app.clone();
-    let id = server_id.clone();
-    let saved =
-        tauri::async_runtime::spawn_blocking(move || handle.state::<Secrets>().set(&id, Secret::Password, &password))
-            .await
-            .map_err(|error| CommandError::other(error.to_string()))?;
+    let saved = tauri::async_runtime::spawn_blocking(move || handle.state::<Secrets>().set(&server_id, secret, &value))
+        .await
+        .map_err(|error| CommandError::other(error.to_string()))?;
     if let Err(error) = &saved {
-        Event::new(Level::Warning, "Could not save the password")
+        Event::new(Level::Warning, format!("Could not save the {}", secret.name()))
             .detail(error.message())
             .record(&app);
     }
@@ -151,10 +156,12 @@ mod tests {
     fn forget_removes_only_that_server() {
         let secrets = secrets();
         secrets.set("a", Secret::Password, "one").unwrap();
+        secrets.set("a", Secret::Passphrase, "key").unwrap();
         secrets.set("b", Secret::Password, "two").unwrap();
 
         secrets.forget("a").unwrap();
         assert_eq!(secrets.get("a", Secret::Password).unwrap(), None);
+        assert_eq!(secrets.get("a", Secret::Passphrase).unwrap(), None);
         assert_eq!(secrets.get("b", Secret::Password).unwrap().as_deref(), Some("two"));
         // Forgetting again, or a server that never had secrets, is fine.
         secrets.forget("a").unwrap();
@@ -164,5 +171,6 @@ mod tests {
     #[test]
     fn accounts_are_keyed_by_server_id() {
         assert_eq!(Secret::Password.account("1f2e"), "1f2e/password");
+        assert_eq!(Secret::Passphrase.account("1f2e"), "1f2e/passphrase");
     }
 }
