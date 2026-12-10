@@ -1,6 +1,6 @@
 import { homeDir, join } from "@tauri-apps/api/path";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type AuthMethod,
   api,
@@ -13,7 +13,7 @@ import {
   type SshConfigHost,
 } from "../lib/api";
 import { ChangedHostKeyPrompt, UnknownHostPrompt } from "./HostKeyPrompts";
-import { ArrowLeftIcon, PlusIcon, ServerIcon } from "./Icons";
+import { PlusIcon, ServerIcon } from "./Icons";
 import { isMac } from "./layout";
 
 export const NEW_SERVER = "new";
@@ -23,63 +23,52 @@ const SSH_HOST = "ssh:";
 /** What the system calls the place passwords are kept. */
 const keychain = isMac ? "Keychain" : navigator.userAgent.includes("Windows") ? "Credential Manager" : "keyring";
 
-interface Props {
-  servers: SavedServer[];
-  storageError: string | null;
-  connections: Connection[];
-  /** A saved server's id, `NEW_SERVER`, or an ssh config host. */
-  selected: string;
-  onSelect: (selected: string) => void;
-  /** Set by a double-click on a saved server, here or in the sidebar. */
-  connectRequest: { serverId: string } | null;
-  onConnectTo: (serverId: string) => void;
-  onConnectRequestHandled: () => void;
-  /** Kept mounted but out of sight while the sidebar connects; `onNeedsInput` asks to be shown. */
-  hidden?: boolean;
-  onNeedsInput: () => void;
-  onSave: (server: SavedServer) => Promise<void>;
-  onRemove: (id: string) => Promise<void>;
-  onConnected: (connection: Connection) => void;
-  onOpen: (sessionId: number) => void;
-  onDisconnect: (sessionId: number) => void;
-  /** Back to the open connections, when there are any. */
-  onBack?: () => void;
-}
-
-/** The start screen: saved servers on the left, the selected one on the right, ready to connect. */
-export function ServerManager({
-  servers,
-  storageError,
-  connections,
-  selected,
-  onSelect,
-  connectRequest,
-  onConnectTo,
-  onConnectRequestHandled,
-  hidden,
-  onNeedsInput,
-  onSave,
-  onRemove,
-  onConnected,
-  onOpen,
-  onDisconnect,
-  onBack,
-}: Props) {
-  const server = servers.find((candidate) => candidate.id === selected) ?? null;
+/** The hosts of `~/.ssh/config` that are not saved yet under their alias. */
+function useSshHosts(servers: SavedServer[]) {
   const [sshHosts, setSshHosts] = useState<SshConfigHost[]>([]);
   useEffect(() => {
     // A config that cannot be read only means there is nothing to offer.
     api.listSshConfigHosts().then(setSshHosts, () => setSshHosts([]));
   }, []);
-  // Hosts already saved under their alias are not offered again.
-  const offered = sshHosts.filter((host) => !servers.some((saved) => saved.name === host.alias));
+  return sshHosts.filter((host) => !servers.some((saved) => saved.name === host.alias));
+}
+
+interface Props {
+  servers: SavedServer[];
+  storageError: string | null;
+  /** A saved server's id, `NEW_SERVER`, or an ssh config host. */
+  selected: string;
+  onSelect: (selected: string) => void;
+  /** Set by a double-click on a saved server. */
+  connectRequest: { serverId: string } | null;
+  onConnectTo: (serverId: string) => void;
+  onConnectRequestHandled: () => void;
+  onSave: (server: SavedServer) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  onConnected: (connection: Connection) => void;
+}
+
+/** The start screen while nothing is connected: saved servers on the left, the selected one on the right. */
+export function ServerManager({
+  servers,
+  storageError,
+  selected,
+  onSelect,
+  connectRequest,
+  onConnectTo,
+  onConnectRequestHandled,
+  onSave,
+  onRemove,
+  onConnected,
+}: Props) {
+  const server = servers.find((candidate) => candidate.id === selected) ?? null;
+  const offered = useSshHosts(servers);
   const sshHost = selected.startsWith(SSH_HOST)
-    ? sshHosts.find((host) => SSH_HOST + host.alias === selected)
+    ? offered.find((host) => SSH_HOST + host.alias === selected)
     : undefined;
-  const connectionOf = (id: string) => connections.find((connection) => connection.serverId === id);
 
   return (
-    <div hidden={hidden} className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
+    <div className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
       {/* The title bar is hidden on macOS; this strip keeps the window draggable. */}
       <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-10" />
 
@@ -108,11 +97,7 @@ export function ServerManager({
                   type="button"
                   aria-current={candidate.id === selected}
                   onClick={() => onSelect(candidate.id)}
-                  onDoubleClick={() => {
-                    const connection = connectionOf(candidate.id);
-                    if (connection) onOpen(connection.session.id);
-                    else onConnectTo(candidate.id);
-                  }}
+                  onDoubleClick={() => onConnectTo(candidate.id)}
                   className={`flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left ${
                     candidate.id === selected ? "bg-(--accent-soft)" : "hover:bg-(--hover)"
                   }`}
@@ -122,9 +107,6 @@ export function ServerManager({
                     <span className="block truncate text-[13px] font-medium">{candidate.name || candidate.host}</span>
                     <span className="block truncate text-[11px] text-(--muted)">{address(candidate)}</span>
                   </span>
-                  {connectionOf(candidate.id) && (
-                    <span role="img" aria-label="Connected" className="size-2 shrink-0 rounded-full bg-green-600" />
-                  )}
                 </button>
               </li>
             ))}
@@ -153,54 +135,189 @@ export function ServerManager({
                   <ServerIcon size={18} className="shrink-0 text-(--muted)" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-medium">{host.alias}</span>
-                    <span className="block truncate text-[11px] text-(--muted)">
-                      {address({
-                        username: host.user ?? "",
-                        host: host.hostName ?? host.alias,
-                        port: host.port ?? 22,
-                      }).replace(/^@/, "")}
-                    </span>
+                    <span className="block truncate text-[11px] text-(--muted)">{sshHostAddress(host)}</span>
                   </span>
                 </button>
               </li>
             ))}
           </ul>
-
-          {onBack && (
-            <button type="button" onClick={onBack} className="pill glass mt-2 w-full justify-center">
-              <ArrowLeftIcon size={14} />
-              Back to files
-            </button>
-          )}
         </aside>
 
-        <ServerDetails
+        <ServerForm
           // A fresh form for every selection, so edits never carry over to another server.
           key={selected}
+          variant="page"
           server={server}
           template={sshHost && fromSshConfig(sshHost)}
-          connection={server ? connectionOf(server.id) : undefined}
           storageError={storageError}
           connectRequest={connectRequest?.serverId === server?.id ? connectRequest : null}
           onConnectRequestHandled={onConnectRequestHandled}
-          onNeedsInput={onNeedsInput}
           onSave={onSave}
+          onSaved={(id) => onSelect(id)}
           onRemove={async (id) => {
             await onRemove(id);
             onSelect(NEW_SERVER);
           }}
-          onCreated={onSelect}
           onConnected={onConnected}
-          onOpen={onOpen}
-          onDisconnect={onDisconnect}
         />
       </div>
     </div>
   );
 }
 
+/**
+ * A saved server's settings, or a new server, on top of the open connections. Leaving it with Cancel or Escape
+ * changes nothing.
+ */
+export function ServerSheet({
+  servers,
+  serverId,
+  storageError,
+  onSave,
+  onRemove,
+  onConnected,
+  onClose,
+}: {
+  servers: SavedServer[];
+  /** A saved server's id, or `NEW_SERVER`. */
+  serverId: string;
+  storageError: string | null;
+  onSave: (server: SavedServer) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  onConnected: (connection: Connection) => void;
+  onClose: () => void;
+}) {
+  const server = servers.find((candidate) => candidate.id === serverId) ?? null;
+  const offered = useSshHosts(servers);
+  const [sshAlias, setSshAlias] = useState("");
+  const sshHost = offered.find((host) => host.alias === sshAlias);
+
+  return (
+    <div className="fixed inset-0 z-20 flex items-start justify-center overflow-y-auto bg-black/20 px-6 py-12">
+      <ServerForm
+        // Picking a host of ~/.ssh/config starts over with its values.
+        key={sshAlias}
+        variant="sheet"
+        server={server}
+        template={sshHost && fromSshConfig(sshHost)}
+        storageError={storageError}
+        prefill={
+          server === null &&
+          offered.length > 0 && (
+            <label className="flex items-center gap-2 text-xs text-(--muted)">
+              Fill in from ~/.ssh/config
+              <select
+                value={sshAlias}
+                onChange={(event) => setSshAlias(event.target.value)}
+                className="h-[26px] min-w-0 flex-1 rounded-lg border border-(--line) bg-white/85 px-1.5 text-[13px] text-(--text) dark:bg-white/5"
+              >
+                <option value="">None</option>
+                {offered.map((host) => (
+                  <option key={host.alias} value={host.alias}>
+                    {host.alias} ({sshHostAddress(host)})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
+        }
+        onSave={onSave}
+        onSaved={onClose}
+        onRemove={async (id) => {
+          await onRemove(id);
+          onClose();
+        }}
+        onConnected={onConnected}
+        onClose={onClose}
+      />
+    </div>
+  );
+}
+
+/** Asks for what connecting to a saved server still needs, next to its row in the sidebar. */
+export function ConnectPopover({
+  server,
+  anchor,
+  hidden,
+  connectRequest,
+  storageError,
+  onNeedsInput,
+  onSave,
+  onConnected,
+  onEdit,
+  onClose,
+}: {
+  server: SavedServer;
+  /** The row the popover points at; without one it shows at the top of the window. */
+  anchor: DOMRect | null;
+  /** Kept out of sight while connecting needs nothing typed. */
+  hidden: boolean;
+  connectRequest: { serverId: string };
+  storageError: string | null;
+  onNeedsInput: () => void;
+  onSave: (server: SavedServer) => Promise<void>;
+  onConnected: (connection: Connection) => void;
+  onEdit: () => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [top, setTop] = useState(anchor ? anchor.top - 24 : 56);
+
+  // Kept inside the window, with the arrow still on the row.
+  useLayoutEffect(() => {
+    const height = ref.current?.offsetHeight ?? 0;
+    if (anchor && height) setTop(Math.max(8, Math.min(anchor.top - 24, window.innerHeight - height - 8)));
+  }, [anchor]);
+
+  // It is mounted while hidden, so autofocus has had no effect yet.
+  useEffect(() => {
+    if (!hidden) ref.current?.querySelector<HTMLInputElement>("input[type=password]")?.focus();
+  }, [hidden]);
+
+  useEffect(() => {
+    if (hidden) return;
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Node && !ref.current?.contains(event.target)) onClose();
+    };
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+  }, [hidden, onClose]);
+
+  return (
+    <div
+      ref={ref}
+      hidden={hidden}
+      className="fixed z-30 w-[340px] [&[hidden]]:hidden"
+      style={anchor ? { left: anchor.right + 12, top } : { left: "calc(50% - 170px)", top }}
+    >
+      {anchor && (
+        <span
+          aria-hidden="true"
+          className="absolute -left-[6px] size-3.5 rotate-45 rounded-[3px] bg-(--sheet-bg)"
+          style={{ top: anchor.top + anchor.height / 2 - top - 7 }}
+        />
+      )}
+      <ServerForm
+        variant="popover"
+        server={server}
+        storageError={storageError}
+        connectRequest={connectRequest}
+        onConnectRequestHandled={() => {}}
+        onNeedsInput={onNeedsInput}
+        onSave={onSave}
+        onConnected={onConnected}
+        onEdit={onEdit}
+        onClose={onClose}
+      />
+    </div>
+  );
+}
+
 const address = (server: { username: string; host: string; port: number }) =>
   `${server.username}@${server.host}${server.port === 22 ? "" : `:${server.port}`}`;
+
+const sshHostAddress = (host: SshConfigHost) =>
+  address({ username: host.user ?? "", host: host.hostName ?? host.alias, port: host.port ?? 22 }).replace(/^@/, "");
 
 interface Fields {
   name: string;
@@ -226,35 +343,45 @@ function fromSshConfig(host: SshConfigHost): Fields {
   };
 }
 
-function ServerDetails({
+/**
+ * The settings of one server and the way to connect to it. `page` fills the start screen, `sheet` floats over the
+ * open connections with every field, and `popover` only asks for the password or passphrase a connection still needs.
+ */
+function ServerForm({
+  variant,
   server,
   template,
-  connection,
+  prefill,
   storageError,
-  connectRequest,
-  onConnectRequestHandled,
-  onNeedsInput,
+  connectRequest = null,
+  onConnectRequestHandled = () => {},
+  onNeedsInput = () => {},
   onSave,
-  onRemove,
-  onCreated,
+  onSaved = () => {},
+  onRemove = async () => {},
   onConnected,
-  onOpen,
-  onDisconnect,
+  onEdit,
+  onClose,
 }: {
+  variant: "page" | "sheet" | "popover";
   server: SavedServer | null;
   /** Prefills a new server. */
   template?: Fields;
-  connection: Connection | undefined;
+  /** Shown above the fields of a new server. */
+  prefill?: ReactNode;
   storageError: string | null;
-  connectRequest: { serverId: string } | null;
-  onConnectRequestHandled: () => void;
-  onNeedsInput: () => void;
+  connectRequest?: { serverId: string } | null;
+  onConnectRequestHandled?: () => void;
+  onNeedsInput?: () => void;
   onSave: (server: SavedServer) => Promise<void>;
-  onRemove: (id: string) => Promise<void>;
-  onCreated: (id: string) => void;
+  /** After Save, with the saved server's id. */
+  onSaved?: (id: string) => void;
+  onRemove?: (id: string) => Promise<void>;
   onConnected: (connection: Connection) => void;
-  onOpen: (sessionId: number) => void;
-  onDisconnect: (sessionId: number) => void;
+  /** Popover only: leaves it for the sheet with every setting. */
+  onEdit?: () => void;
+  /** Sheet and popover: leaves without connecting or saving. */
+  onClose?: () => void;
 }) {
   const initial: Fields = server
     ? {
@@ -392,12 +519,12 @@ function ServerDetails({
     run(async () => {
       const saved = await applySecretChange(toSaved(server?.id ?? crypto.randomUUID()));
       await onSave(saved);
-      if (isNew) onCreated(saved.id);
+      onSaved(saved.id);
     });
 
   // The agent needs nothing typed. A key file may need no passphrase, and when it does, the error puts the cursor in
   // its field. Without a saved password there is nothing to connect with yet; the password field has the focus instead.
-  const canConnectRightAway = (usesAgent || usesKey || usesSavedSecret) && !connection;
+  const canConnectRightAway = usesAgent || usesKey || usesSavedSecret;
   const handledRequest = useRef<{ serverId: string } | null>(null);
   useEffect(() => {
     // The ref keeps React's development double-run of effects from connecting twice.
@@ -413,8 +540,7 @@ function ServerDetails({
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (connection) onOpen(connection.session.id);
-    else void connect();
+    void connect();
   }
 
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) =>
@@ -429,228 +555,45 @@ function ServerDetails({
   const asksAboutHostKey = error?.kind === "unknown_host_key" || error?.kind === "host_key_changed";
   const shownError = (asksAboutHostKey ? null : error?.message) ?? storageError;
 
-  return (
-    <form onSubmit={submit} aria-labelledby="server-title" className="flex min-w-0 flex-1 flex-col">
-      {/* Only the fields scroll, so Connect stays in reach on a small window. */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-6 pb-3">
-        <div className="mb-1">
-          <h2 id="server-title" className="truncate text-[17px] font-semibold">
-            {isNew ? "New server" : title || "Unnamed server"}
-          </h2>
-          <p className="text-[13px] text-(--muted)">
-            {connection
-              ? "Connected."
-              : template
-                ? "From ~/.ssh/config. Save it to keep it."
-                : isNew
-                  ? "Connect to an SFTP server."
-                  : "SFTP server."}
-          </p>
-        </div>
-
-        <Input
-          label="Name"
-          placeholder={fields.host || "Optional"}
-          value={fields.name}
-          onChange={(event) => set("name", event.target.value)}
-        />
-        <div className="flex gap-2">
-          <Input
-            label="Host"
-            className="flex-1"
-            required
-            autoFocus={isNew}
-            placeholder="example.com"
-            value={fields.host}
-            onChange={(event) => set("host", event.target.value)}
-          />
-          <Input
-            label="Port"
-            className="w-[80px]"
-            type="number"
-            min={1}
-            max={65535}
-            required
-            value={String(fields.port)}
-            onChange={(event) => set("port", Number(event.target.value))}
-          />
-        </div>
-        <Input
-          label="Username"
-          required
-          autoComplete="username"
-          value={fields.username}
-          onChange={(event) => set("username", event.target.value)}
-        />
-        {!connection && (
-          <>
-            <fieldset className="flex flex-col gap-1">
-              <legend className="mb-1 text-xs text-(--muted)">Sign in with</legend>
-              <div className="flex w-fit rounded-lg bg-(--hover) p-0.5 text-[13px]">
-                {(
-                  [
-                    ["password", "Password"],
-                    ["keyFile", "Key file"],
-                    ["agent", "SSH agent"],
-                  ] as const
-                ).map(([method, label]) => (
-                  <label
-                    key={method}
-                    className={`cursor-default rounded-md px-3 py-0.5 has-focus-visible:ring-2 has-focus-visible:ring-(--accent)/30 ${
-                      fields.auth === method ? "bg-white shadow-sm dark:bg-white/15" : ""
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="auth"
-                      value={method}
-                      checked={fields.auth === method}
-                      onChange={() => setAuth(method)}
-                      className="sr-only"
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            {usesKey && (
-              <div className="flex items-end gap-2">
-                <Input
-                  label="Key file"
-                  className="flex-1"
-                  required
-                  spellCheck={false}
-                  placeholder="~/.ssh/id_ed25519"
-                  value={fields.keyFile}
-                  onChange={(event) => set("keyFile", event.target.value)}
-                />
-                <button
-                  type="button"
-                  onClick={() => void chooseKeyFile()}
-                  className="pill h-[30px] bg-(--hover) hover:bg-(--line)"
-                >
-                  Choose…
-                </button>
-              </div>
-            )}
-            {usesAgent ? (
-              <Input
-                label="Agent socket"
-                spellCheck={false}
-                placeholder="From ~/.ssh/config, else SSH_AUTH_SOCK"
-                hint="Only needed for an agent in a password manager, e.g. ~/.bitwarden-ssh-agent.sock for Bitwarden."
-                value={fields.agentSocket}
-                onChange={(event) => set("agentSocket", event.target.value)}
-              />
-            ) : (
-              <Input
-                ref={secretInput}
-                label={usesKey ? "Passphrase" : "Password"}
-                type="password"
-                autoComplete={usesKey ? "off" : "current-password"}
-                autoFocus={!isNew && !usesKey && !secretSaved}
-                placeholder={
-                  secretSaved && saveSecret ? `Saved in ${keychain}` : usesKey ? "Only if the key has one" : undefined
-                }
-                hint={
-                  secretSaved && saveSecret
-                    ? `Leave empty to use the saved ${secretKind}, or type a new one to replace it.`
-                    : undefined
-                }
-                value={secret}
-                onChange={(event) => setSecret(event.target.value)}
-              />
-            )}
-          </>
-        )}
-        {isNew && (
-          <label className="flex items-center gap-2 text-[13px]">
-            <input type="checkbox" checked={addToSaved} onChange={(event) => setAddToSaved(event.target.checked)} />
-            Add to saved servers
-          </label>
-        )}
-        {!connection && !usesAgent && (!isNew || addToSaved) && (
-          <label className="flex items-center gap-2 text-[13px]">
-            <input type="checkbox" checked={saveSecret} onChange={(event) => setSaveSecret(event.target.checked)} />
-            Save {secretKind} in {keychain}
-          </label>
-        )}
-      </div>
-
-      {shownError && (
-        <p
-          role="alert"
-          className="mx-6 mt-3 rounded-[10px] bg-red-500/10 p-3 text-[13px] wrap-anywhere text-(--danger)"
-        >
-          {shownError}
-        </p>
-      )}
-
-      <div className="flex items-center gap-2 px-6 pt-3 pb-6">
-        {server &&
-          (confirmingRemove ? (
-            <>
-              <button
-                type="button"
-                onClick={() => void run(() => onRemove(server.id))}
-                className="pill h-[30px] border border-red-700/45 text-(--danger) hover:bg-red-500/10"
-              >
-                Remove “{title}”
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmingRemove(false)}
-                className="pill h-[30px] hover:bg-(--hover)"
-              >
-                Keep
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              disabled={connection !== undefined}
-              title={connection ? "Disconnect before removing this server" : undefined}
-              onClick={() => setConfirmingRemove(true)}
-              className="pill h-[30px] text-(--danger) hover:bg-red-500/10 disabled:opacity-40"
-            >
-              Remove
-            </button>
-          ))}
-        <span className="flex-1" />
-        {(isNew || dirty) && (
-          <button
-            type="button"
-            disabled={busy || !complete}
-            onClick={() => void save()}
-            className="pill h-[30px] bg-(--hover) hover:bg-(--line) disabled:opacity-50"
-          >
-            Save
-          </button>
-        )}
-        {connection ? (
-          <>
-            <button
-              type="button"
-              onClick={() => onDisconnect(connection.session.id)}
-              className="pill h-[30px] bg-(--hover) hover:bg-(--line)"
-            >
-              Disconnect
-            </button>
-            <button type="submit" className="pill h-[30px] bg-(--accent) px-3.5 text-white hover:bg-(--accent-hover)">
-              Open
-            </button>
-          </>
-        ) : (
-          <button
-            type="submit"
-            disabled={busy || !complete}
-            className="pill h-[30px] bg-(--accent) px-3.5 text-white hover:bg-(--accent-hover) disabled:opacity-50"
-          >
-            {busy ? "Connecting…" : "Connect"}
-          </button>
-        )}
-      </div>
-
+  const secretField = !usesAgent && (
+    <Input
+      ref={secretInput}
+      label={usesKey ? "Passphrase" : "Password"}
+      type="password"
+      autoComplete={usesKey ? "off" : "current-password"}
+      autoFocus={variant === "popover" || (!isNew && !usesKey && !secretSaved)}
+      placeholder={secretSaved && saveSecret ? `Saved in ${keychain}` : usesKey ? "Only if the key has one" : undefined}
+      hint={
+        secretSaved && saveSecret && variant !== "popover"
+          ? `Leave empty to use the saved ${secretKind}, or type a new one to replace it.`
+          : undefined
+      }
+      value={secret}
+      onChange={(event) => setSecret(event.target.value)}
+    />
+  );
+  const saveSecretBox = !usesAgent && (!isNew || addToSaved) && (
+    <label className="flex items-center gap-2 text-[13px]">
+      <input type="checkbox" checked={saveSecret} onChange={(event) => setSaveSecret(event.target.checked)} />
+      Save {secretKind} in {keychain}
+    </label>
+  );
+  const errorBox = shownError && (
+    <p role="alert" className="rounded-[10px] bg-red-500/10 p-3 text-[13px] wrap-anywhere text-(--danger)">
+      {shownError}
+    </p>
+  );
+  const connectButton = (
+    <button
+      type="submit"
+      disabled={busy || !complete}
+      className="pill h-[30px] bg-(--accent) px-3.5 text-white hover:bg-(--accent-hover) disabled:opacity-50"
+    >
+      {busy ? "Connecting…" : "Connect"}
+    </button>
+  );
+  const hostKeyPrompts = (
+    <>
       {error?.kind === "unknown_host_key" && (
         <UnknownHostPrompt
           host={host}
@@ -667,9 +610,259 @@ function ServerDetails({
           onCancel={() => setError(null)}
         />
       )}
+    </>
+  );
+  // A host key prompt answers Escape itself, so the sheet or popover underneath stays open.
+  const closeOnEscape = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape" && !asksAboutHostKey) onClose?.();
+  };
+  // The same head in the sheet and the popover, so both read as the same server.
+  const head = (heading: string, line: string) => (
+    <div className="flex items-center gap-3">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-(--accent-soft)">
+        <ServerIcon size={20} className="text-(--accent)" />
+      </span>
+      <div className="min-w-0">
+        <h2 id="server-title" className="truncate text-[17px] font-semibold">
+          {heading}
+        </h2>
+        <p className="truncate text-xs text-(--muted)">{line}</p>
+      </div>
+    </div>
+  );
+
+  if (variant === "popover") {
+    const missing =
+      error?.kind === "password_required" || error?.kind === "passphrase_required" || !canConnectRightAway;
+    return (
+      <form
+        onSubmit={submit}
+        onKeyDown={closeOnEscape}
+        aria-labelledby="server-title"
+        className="card relative flex flex-col gap-3 rounded-2xl p-[18px]"
+        style={{ background: "var(--sheet-bg)" }}
+      >
+        {head(title || "Unnamed server", missing ? `${capitalize(secretKind)} needed` : address(fields))}
+        {secretField}
+        {saveSecretBox}
+        {errorBox}
+        <div className="mt-1 flex items-center gap-2">
+          <button type="button" onClick={onEdit} className="pill h-[30px] px-1 text-(--accent) hover:underline">
+            Edit server…
+          </button>
+          <span className="flex-1" />
+          {connectButton}
+        </div>
+        {hostKeyPrompts}
+      </form>
+    );
+  }
+
+  const settings = (
+    <>
+      <Input
+        label="Name"
+        placeholder={fields.host || "Optional"}
+        value={fields.name}
+        onChange={(event) => set("name", event.target.value)}
+      />
+      <div className="flex gap-2">
+        <Input
+          label="Host"
+          className="flex-1"
+          required
+          autoFocus={isNew}
+          placeholder="example.com"
+          value={fields.host}
+          onChange={(event) => set("host", event.target.value)}
+        />
+        <Input
+          label="Port"
+          className="w-[80px]"
+          type="number"
+          min={1}
+          max={65535}
+          required
+          value={String(fields.port)}
+          onChange={(event) => set("port", Number(event.target.value))}
+        />
+      </div>
+      <Input
+        label="Username"
+        required
+        autoComplete="username"
+        value={fields.username}
+        onChange={(event) => set("username", event.target.value)}
+      />
+      <fieldset className="flex flex-col gap-1">
+        <legend className="mb-1 text-xs text-(--muted)">Sign in with</legend>
+        <div className="flex w-fit rounded-lg bg-(--hover) p-0.5 text-[13px]">
+          {(
+            [
+              ["password", "Password"],
+              ["keyFile", "Key file"],
+              ["agent", "SSH agent"],
+            ] as const
+          ).map(([method, label]) => (
+            <label
+              key={method}
+              className={`cursor-default rounded-md px-3 py-0.5 has-focus-visible:ring-2 has-focus-visible:ring-(--accent)/30 ${
+                fields.auth === method ? "bg-white shadow-sm dark:bg-white/15" : ""
+              }`}
+            >
+              <input
+                type="radio"
+                name="auth"
+                value={method}
+                checked={fields.auth === method}
+                onChange={() => setAuth(method)}
+                className="sr-only"
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {usesKey && (
+        <div className="flex items-end gap-2">
+          <Input
+            label="Key file"
+            className="flex-1"
+            required
+            spellCheck={false}
+            placeholder="~/.ssh/id_ed25519"
+            value={fields.keyFile}
+            onChange={(event) => set("keyFile", event.target.value)}
+          />
+          <button
+            type="button"
+            onClick={() => void chooseKeyFile()}
+            className="pill h-[30px] bg-(--hover) hover:bg-(--line)"
+          >
+            Choose…
+          </button>
+        </div>
+      )}
+      {usesAgent && (
+        <Input
+          label="Agent socket"
+          spellCheck={false}
+          placeholder="From ~/.ssh/config, else SSH_AUTH_SOCK"
+          hint="Only needed for an agent in a password manager, e.g. ~/.bitwarden-ssh-agent.sock for Bitwarden."
+          value={fields.agentSocket}
+          onChange={(event) => set("agentSocket", event.target.value)}
+        />
+      )}
+      {secretField}
+      {isNew && (
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={addToSaved} onChange={(event) => setAddToSaved(event.target.checked)} />
+          Add to saved servers
+        </label>
+      )}
+      {saveSecretBox}
+    </>
+  );
+
+  const footer = (
+    <div className="flex items-center gap-2">
+      {server &&
+        (confirmingRemove ? (
+          <>
+            <button
+              type="button"
+              onClick={() => void run(() => onRemove(server.id))}
+              className="pill h-[30px] border border-red-700/45 text-(--danger) hover:bg-red-500/10"
+            >
+              Remove “{title}”
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingRemove(false)}
+              className="pill h-[30px] hover:bg-(--hover)"
+            >
+              Keep
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmingRemove(true)}
+            className="pill h-[30px] text-(--danger) hover:bg-red-500/10"
+          >
+            Remove
+          </button>
+        ))}
+      <span className="flex-1" />
+      {onClose && (
+        <button type="button" onClick={onClose} className="pill h-[30px] hover:bg-(--hover)">
+          Cancel
+        </button>
+      )}
+      {(isNew || dirty) && (
+        <button
+          type="button"
+          disabled={busy || !complete}
+          onClick={() => void save()}
+          className="pill h-[30px] bg-(--hover) hover:bg-(--line) disabled:opacity-50"
+        >
+          Save
+        </button>
+      )}
+      {connectButton}
+    </div>
+  );
+
+  if (variant === "sheet") {
+    return (
+      <form
+        role="dialog"
+        aria-modal="true"
+        onSubmit={submit}
+        onKeyDown={closeOnEscape}
+        aria-labelledby="server-title"
+        className="card flex w-full max-w-[500px] flex-col gap-3 rounded-[20px] p-[22px]"
+        style={{ background: "var(--sheet-bg)" }}
+      >
+        {head(
+          isNew ? "New server" : title || "Unnamed server",
+          isNew ? "Connect to an SFTP server." : `${address(fields)} · SFTP`,
+        )}
+        {prefill}
+        {settings}
+        {errorBox}
+        <div className="mt-1">{footer}</div>
+        {hostKeyPrompts}
+      </form>
+    );
+  }
+
+  return (
+    <form onSubmit={submit} aria-labelledby="server-title" className="flex min-w-0 flex-1 flex-col">
+      {/* Only the fields scroll, so Connect stays in reach on a small window. */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-6 pb-3">
+        <div className="mb-1">
+          <h2 id="server-title" className="truncate text-[17px] font-semibold">
+            {isNew ? "New server" : title || "Unnamed server"}
+          </h2>
+          <p className="text-[13px] text-(--muted)">
+            {template
+              ? "From ~/.ssh/config. Save it to keep it."
+              : isNew
+                ? "Connect to an SFTP server."
+                : "SFTP server."}
+          </p>
+        </div>
+        {settings}
+      </div>
+      {errorBox && <div className="mx-6 mt-3">{errorBox}</div>}
+      <div className="px-6 pt-3 pb-6">{footer}</div>
+      {hostKeyPrompts}
     </form>
   );
 }
+
+const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 function Input({
   label,
