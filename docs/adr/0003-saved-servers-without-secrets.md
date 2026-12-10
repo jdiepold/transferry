@@ -20,6 +20,6 @@ with a newer `version` is refused instead of being overwritten.
 
 ## Consequences
 
-- Until the keychain arrives, users type their password on every connect. The form says so.
+- Passwords are kept in the system keychain instead; see ADR 0004. The file only records whether one is saved.
 - Keychain entries can later be keyed by the server's id, so renaming a server or changing its host keeps its secret.
 - Layout choices such as pane sizes are UI state and stay in the webview's `localStorage` instead of this file.

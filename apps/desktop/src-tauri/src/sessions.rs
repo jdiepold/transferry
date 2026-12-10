@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
 use transferry_core::{Backend, EntryKind, Metadata, RemotePath};
 use transferry_sftp::{Auth, SftpBackend, SftpConfig};
@@ -12,6 +12,7 @@ use transferry_transfer::Transfers;
 
 use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
+use crate::secrets::{Secret, Secrets};
 
 pub type SessionId = u32;
 
@@ -50,7 +51,9 @@ pub struct ConnectRequest {
     host: String,
     port: u16,
     username: String,
-    password: String,
+    /// `None` to use the password the keychain holds for `server_id`.
+    password: Option<String>,
+    server_id: Option<String>,
     trusted_fingerprint: Option<String>,
     replace_fingerprint: Option<String>,
 }
@@ -111,24 +114,27 @@ pub async fn connect(
         .record(&app);
     let started = Instant::now();
     let connected = async {
+        let password = match request.password {
+            Some(password) => password,
+            None => saved_password(&app, request.server_id).await?,
+        };
         let backend = SftpBackend::connect(SftpConfig {
             host: request.host,
             port: request.port,
             username: request.username,
-            auth: Auth::Password(request.password),
+            auth: Auth::Password(password),
             known_hosts,
             trusted_fingerprint: request.trusted_fingerprint,
             replace_fingerprint: request.replace_fingerprint,
         })
         .await?;
         let home = backend.home().await?;
-        Ok::<_, transferry_core::Error>((backend, home))
+        Ok::<_, CommandError>((backend, home))
     }
     .await;
     let (backend, home) = match connected {
         Ok(connected) => connected,
         Err(error) => {
-            let error = CommandError::from(error);
             let event = if error.awaits_confirmation() {
                 Event::new(
                     Level::Warning,
@@ -160,6 +166,17 @@ pub async fn connect(
     });
     sessions.open.write().await.insert(id, session);
     Ok(SessionInfo { id, label, home })
+}
+
+async fn saved_password(app: &AppHandle, server_id: Option<String>) -> Result<String, CommandError> {
+    let server_id = server_id.ok_or_else(|| CommandError::password_required("Enter a password to connect."))?;
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || app.state::<Secrets>().get(&server_id, Secret::Password))
+        .await
+        .map_err(|error| CommandError::other(error.to_string()))??
+        .ok_or_else(|| {
+            CommandError::password_required("The keychain holds no password for this server. Enter it to connect.")
+        })
 }
 
 #[tauri::command]

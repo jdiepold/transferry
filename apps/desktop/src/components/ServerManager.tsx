@@ -6,11 +6,16 @@ import {
   type ConnectRequest,
   isCommandError,
   type SavedServer,
+  type Session,
 } from "../lib/api";
 import { ChangedHostKeyPrompt, UnknownHostPrompt } from "./HostKeyPrompts";
 import { ArrowLeftIcon, PlusIcon, ServerIcon } from "./Icons";
+import { isMac } from "./layout";
 
 export const NEW_SERVER = "new";
+
+/** What the system calls the place passwords are kept. */
+const keychain = isMac ? "Keychain" : navigator.userAgent.includes("Windows") ? "Credential Manager" : "keyring";
 
 interface Props {
   servers: SavedServer[];
@@ -171,18 +176,24 @@ function ServerDetails({
       : { name: "", host: "", port: 22, username: "" },
   );
   const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(true);
+  const [addToSaved, setAddToSaved] = useState(true);
+  const passwordSaved = server?.passwordSaved ?? false;
+  // Opt-in: a password only goes to the keychain when the user asks for it.
+  const [savePassword, setSavePassword] = useState(passwordSaved);
   const [error, setError] = useState<CommandError | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
 
   const isNew = server === null;
-  const dirty =
+  const usesSavedPassword = passwordSaved && savePassword && password === "";
+  const passwordChange = savePassword && password !== "" ? "store" : !savePassword && passwordSaved ? "forget" : null;
+  const fieldsChanged =
     server !== null &&
     (fields.name !== server.name ||
       fields.host !== server.host ||
       fields.port !== server.port ||
       fields.username !== server.username);
+  const dirty = fieldsChanged || (server !== null && passwordChange !== null);
   const complete = fields.host.trim() !== "" && fields.username.trim() !== "" && fields.port > 0;
   const title = fields.name.trim() || fields.host.trim();
   const toSaved = (id: string): SavedServer => ({
@@ -191,7 +202,21 @@ function ServerDetails({
     host: fields.host.trim(),
     port: fields.port,
     username: fields.username.trim(),
+    passwordSaved,
   });
+
+  /** Brings the keychain in line with the checkbox, and returns the server with the flag that now holds. */
+  async function applyPasswordChange(saved: SavedServer): Promise<SavedServer> {
+    if (passwordChange === "store") {
+      await api.savePassword(saved.id, password);
+      return { ...saved, passwordSaved: true };
+    }
+    if (passwordChange === "forget") {
+      await api.forgetSecrets(saved.id);
+      return { ...saved, passwordSaved: false };
+    }
+    return saved;
+  }
 
   async function run(task: () => Promise<void>) {
     setBusy(true);
@@ -208,22 +233,41 @@ function ServerDetails({
   const connect = (confirmed: Pick<ConnectRequest, "trustedFingerprint" | "replaceFingerprint"> = {}) =>
     run(async () => {
       const saved = toSaved(server?.id ?? crypto.randomUUID());
-      const session = await api.connect({
-        host: saved.host,
-        port: saved.port,
-        username: saved.username,
-        password,
-        ...confirmed,
-      });
+      let session: Session;
+      try {
+        session = await api.connect({
+          host: saved.host,
+          port: saved.port,
+          username: saved.username,
+          serverId: saved.id,
+          password: usesSavedPassword ? undefined : password,
+          ...confirmed,
+        });
+      } catch (caught) {
+        if (usesSavedPassword && isCommandError(caught) && caught.kind === "authentication") {
+          throw {
+            ...caught,
+            message: `The password saved in your ${keychain} was not accepted. Enter the current one.`,
+          };
+        }
+        throw caught;
+      }
       // Saved only once the details are known to work, so typos do not end up in the list.
-      const keep = isNew ? remember : dirty;
-      if (keep) await onSave(saved);
-      onConnected({ session, serverId: isNew && !remember ? null : saved.id, title: title || saved.host });
+      if (isNew ? addToSaved : dirty) {
+        let next = saved;
+        try {
+          next = await applyPasswordChange(saved);
+        } catch {
+          // The connection works either way; the activity log says why the keychain refused.
+        }
+        await onSave(next);
+      }
+      onConnected({ session, serverId: isNew && !addToSaved ? null : saved.id, title: title || saved.host });
     });
 
   const save = () =>
     run(async () => {
-      const saved = toSaved(server?.id ?? crypto.randomUUID());
+      const saved = await applyPasswordChange(toSaved(server?.id ?? crypto.randomUUID()));
       await onSave(saved);
       if (isNew) onCreated(saved.id);
     });
@@ -289,16 +333,27 @@ function ServerDetails({
           label="Password"
           type="password"
           autoComplete="current-password"
-          autoFocus={!isNew}
-          hint="Not saved. You enter it for every connection until passwords are kept in the keychain."
+          autoFocus={!isNew && !passwordSaved}
+          placeholder={passwordSaved && savePassword ? `Saved in ${keychain}` : undefined}
+          hint={
+            passwordSaved && savePassword
+              ? "Leave empty to use the saved password, or type a new one to replace it."
+              : undefined
+          }
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
       )}
       {isNew && (
         <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+          <input type="checkbox" checked={addToSaved} onChange={(event) => setAddToSaved(event.target.checked)} />
           Add to saved servers
+        </label>
+      )}
+      {!connection && (!isNew || addToSaved) && (
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={savePassword} onChange={(event) => setSavePassword(event.target.checked)} />
+          Save password in {keychain}
         </label>
       )}
 
