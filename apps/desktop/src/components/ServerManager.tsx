@@ -30,6 +30,13 @@ interface Props {
   /** A saved server's id, `NEW_SERVER`, or an ssh config host. */
   selected: string;
   onSelect: (selected: string) => void;
+  /** Set by a double-click on a saved server, here or in the sidebar. */
+  connectRequest: { serverId: string } | null;
+  onConnectTo: (serverId: string) => void;
+  onConnectRequestHandled: () => void;
+  /** Kept mounted but out of sight while the sidebar connects; `onNeedsInput` asks to be shown. */
+  hidden?: boolean;
+  onNeedsInput: () => void;
   onSave: (server: SavedServer) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onConnected: (connection: Connection) => void;
@@ -46,6 +53,11 @@ export function ServerManager({
   connections,
   selected,
   onSelect,
+  connectRequest,
+  onConnectTo,
+  onConnectRequestHandled,
+  hidden,
+  onNeedsInput,
   onSave,
   onRemove,
   onConnected,
@@ -67,7 +79,7 @@ export function ServerManager({
   const connectionOf = (id: string) => connections.find((connection) => connection.serverId === id);
 
   return (
-    <div className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
+    <div hidden={hidden} className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
       {/* The title bar is hidden on macOS; this strip keeps the window draggable. */}
       <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-10" />
 
@@ -99,6 +111,7 @@ export function ServerManager({
                   onDoubleClick={() => {
                     const connection = connectionOf(candidate.id);
                     if (connection) onOpen(connection.session.id);
+                    else onConnectTo(candidate.id);
                   }}
                   className={`flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left ${
                     candidate.id === selected ? "bg-(--accent-soft)" : "hover:bg-(--hover)"
@@ -168,6 +181,9 @@ export function ServerManager({
           template={sshHost && fromSshConfig(sshHost)}
           connection={server ? connectionOf(server.id) : undefined}
           storageError={storageError}
+          connectRequest={connectRequest?.serverId === server?.id ? connectRequest : null}
+          onConnectRequestHandled={onConnectRequestHandled}
+          onNeedsInput={onNeedsInput}
           onSave={onSave}
           onRemove={async (id) => {
             await onRemove(id);
@@ -215,6 +231,9 @@ function ServerDetails({
   template,
   connection,
   storageError,
+  connectRequest,
+  onConnectRequestHandled,
+  onNeedsInput,
   onSave,
   onRemove,
   onCreated,
@@ -227,6 +246,9 @@ function ServerDetails({
   template?: Fields;
   connection: Connection | undefined;
   storageError: string | null;
+  connectRequest: { serverId: string } | null;
+  onConnectRequestHandled: () => void;
+  onNeedsInput: () => void;
   onSave: (server: SavedServer) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onCreated: (id: string) => void;
@@ -312,13 +334,16 @@ function ServerDetails({
     if (typeof path === "string") set("keyFile", path);
   }
 
-  async function run(task: () => Promise<void>) {
+  /** Resolves to whether the task went through; the form shows why it did not. */
+  async function run(task: () => Promise<void>): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
       await task();
+      return true;
     } catch (caught) {
       setError(isCommandError(caught) ? caught : { kind: "other", message: String(caught) });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -369,6 +394,22 @@ function ServerDetails({
       await onSave(saved);
       if (isNew) onCreated(saved.id);
     });
+
+  // The agent needs nothing typed. A key file may need no passphrase, and when it does, the error puts the cursor in
+  // its field. Without a saved password there is nothing to connect with yet; the password field has the focus instead.
+  const canConnectRightAway = (usesAgent || usesKey || usesSavedSecret) && !connection;
+  const handledRequest = useRef<{ serverId: string } | null>(null);
+  useEffect(() => {
+    // The ref keeps React's development double-run of effects from connecting twice.
+    if (!connectRequest || connectRequest === handledRequest.current) return;
+    handledRequest.current = connectRequest;
+    onConnectRequestHandled();
+    if (canConnectRightAway && complete && !busy) {
+      void connect().then((connected) => connected || onNeedsInput());
+    } else {
+      onNeedsInput();
+    }
+  });
 
   function submit(event: FormEvent) {
     event.preventDefault();

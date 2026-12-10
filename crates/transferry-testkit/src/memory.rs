@@ -262,6 +262,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removing_a_tree_reports_every_entry_once_it_is_gone() {
+        let backend = MemoryBackend::new();
+        backend.put("/tree/a.txt", "a");
+        backend.put("/tree/sub/b.txt", "b");
+        backend.put("/single.txt", "c");
+
+        let mut removed = Vec::new();
+        let path = |path: &str| RemotePath::parse(path).unwrap();
+        backend
+            .remove_all_reporting(&path("/tree"), &mut |gone| removed.push(gone.to_string()))
+            .await
+            .unwrap();
+        removed.sort();
+        assert_eq!(removed, ["/tree", "/tree/a.txt", "/tree/sub", "/tree/sub/b.txt"]);
+
+        removed.clear();
+        backend
+            .remove_all_reporting(&path("/single.txt"), &mut |gone| removed.push(gone.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(removed, ["/single.txt"]);
+    }
+
+    #[tokio::test]
     async fn renaming_a_directory_moves_its_contents() {
         let backend = MemoryBackend::new();
         backend.put("/a/b/file.txt", "data");

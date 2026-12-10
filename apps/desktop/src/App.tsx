@@ -14,6 +14,10 @@ export function App() {
   const [activeId, setActiveId] = useState<number | null>(null);
   const [showManager, setShowManager] = useState(true);
   const [managerSelection, setManagerSelection] = useState<string | null>(null);
+  // A new object for every request, so asking again for the same server connects again.
+  const [connectRequest, setConnectRequest] = useState<{ serverId: string } | null>(null);
+  // A saved server the sidebar is connecting to behind the scenes; the server manager only appears when it needs input.
+  const [connectingInBackground, setConnectingInBackground] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = usePersistentState("layout.sidebarOpen", true);
 
   const active = connections.find((connection) => connection.session.id === activeId);
@@ -43,6 +47,17 @@ export function App() {
     setShowManager(true);
   }
 
+  /**
+   * Selects the server and connects right away when nothing needs typing. With `inBackground`, the server manager
+   * stays out of sight unless the server needs input, like a password or a host key confirmation.
+   */
+  function connectTo(serverId: string, inBackground = false) {
+    setManagerSelection(serverId);
+    setConnectRequest({ serverId });
+    if (inBackground) setConnectingInBackground(serverId);
+    else setShowManager(true);
+  }
+
   async function disconnect(sessionId: number) {
     const remaining = connections.filter((connection) => connection.session.id !== sessionId);
     setConnections(remaining);
@@ -64,8 +79,9 @@ export function App() {
           servers={servers.servers}
           onActivate={activate}
           onDisconnect={(sessionId) => void disconnect(sessionId)}
-          onConnectTo={openManager}
-          onOpenManager={() => openManager()}
+          connectingId={connectingInBackground}
+          onConnectTo={(serverId) => connectTo(serverId, true)}
+          onOpenManager={openManager}
           onCollapse={() => setSidebarOpen(false)}
         />
       )}
@@ -83,19 +99,28 @@ export function App() {
         />
       ))}
 
-      {managerShown && (
+      {(managerShown || connectingInBackground) && (
         <ServerManager
+          hidden={!managerShown}
+          onNeedsInput={() => {
+            setConnectingInBackground(null);
+            setShowManager(true);
+          }}
           servers={servers.servers}
           storageError={servers.error}
           connections={connections}
           selected={selected}
           onSelect={setManagerSelection}
+          connectRequest={connectRequest}
+          onConnectTo={(serverId) => connectTo(serverId)}
+          onConnectRequestHandled={() => setConnectRequest(null)}
           onSave={servers.save}
           onRemove={async (id) => {
             await servers.remove(id);
             forgetServerFolders(id);
           }}
           onConnected={(connection) => {
+            setConnectingInBackground(null);
             setConnections((current) => [...current, connection]);
             activate(connection.session.id);
           }}

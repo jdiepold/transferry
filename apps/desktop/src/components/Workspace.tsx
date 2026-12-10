@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { useActivity } from "../hooks/useActivity";
 import { type Directory, useDirectory } from "../hooks/useDirectory";
 import { type PaneId, useFileDrop, usePaneDrag } from "../hooks/useDragAndDrop";
-import { type PaneOperations, useFileOperations } from "../hooks/useFileOperations";
+import { type PaneOperations, type Removal, useFileOperations } from "../hooks/useFileOperations";
 import { usePersistentState } from "../hooks/usePersistentState";
 import { useTransfers } from "../hooks/useTransfers";
 import { api, type Crumb, type DirEntry, errorMessage, isCommandError, type Session } from "../lib/api";
@@ -187,7 +187,7 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
       createFile: (directory, name) => api.createRemoteFile(session.id, directory, name),
       rename: (path, name) => api.renameRemote(session.id, path, name),
       move: (paths, directory) => api.moveRemote(session.id, paths, directory),
-      remove: (paths) => api.deleteRemote(session.id, paths),
+      remove: (paths, onProgress) => deleteRemote(session.id, paths, onProgress),
     },
     local: {
       directory: local,
@@ -198,7 +198,7 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
       createFile: api.createLocalFile,
       rename: api.renameLocal,
       move: api.moveLocal,
-      remove: api.trashLocal,
+      remove: (paths) => ({ done: api.trashLocal(paths) }),
     },
   };
   const files = useFileOperations(panes, setNotice);
@@ -469,8 +469,21 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
       </div>
 
       {files.busy && (
-        <div role="status" className="glass rounded-2xl px-4 py-2.5 text-[13px] text-(--muted)">
-          {files.busy}
+        <div className="glass flex items-center gap-3 rounded-2xl px-4 py-2.5 text-[13px] text-(--muted)">
+          <span role="status" className="min-w-0 flex-1 truncate">
+            {files.busy.stopping ? "Stopping…" : files.busy.label}
+            {files.busy.progress && <span className="tabular-nums"> {files.busy.progress}</span>}
+          </span>
+          {files.busy.cancel && (
+            <button
+              type="button"
+              disabled={files.busy.stopping}
+              onClick={files.busy.cancel}
+              className="pill h-[26px] text-xs hover:bg-(--hover) disabled:opacity-40"
+            >
+              Cancel
+            </button>
+          )}
         </div>
       )}
       {notice && (
@@ -539,6 +552,21 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
 }
 
 const nothingSelected = new Set<string>();
+
+let nextDeletionId = 1;
+
+/** Deletes on the server, reporting progress and able to stop between two entries. */
+function deleteRemote(sessionId: number, paths: string[], onProgress: (removed: number) => void): Removal {
+  const id = nextDeletionId++;
+  // Listen first, so no update sent before the command returns is missed.
+  const listening = api.onDeletion((progress) => {
+    if (progress.id === id) onProgress(progress.removed);
+  });
+  const done = listening
+    .then(() => api.deleteRemote(sessionId, paths, id))
+    .finally(() => listening.then((unlisten) => unlisten()));
+  return { done, cancel: () => void api.cancelDeletion(id).catch(() => {}) };
+}
 
 /** A selection that empties itself whenever the pane shows another folder. */
 function useSelection(path: string | undefined) {

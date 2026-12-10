@@ -17,17 +17,32 @@ export interface PaneOperations {
   createFile: (directory: string, name: string) => Promise<string>;
   rename: (path: string, name: string) => Promise<string>;
   move: (paths: string[], directory: string) => Promise<void>;
-  remove: (paths: string[]) => Promise<void>;
+  /** Reports the number of entries removed so far, where the pane can tell. */
+  remove: (paths: string[], onProgress: (removed: number) => void) => Removal;
+}
+
+export interface Removal {
+  done: Promise<void>;
+  /** Where the pane can stop a removal halfway; what is gone by then stays gone. */
+  cancel?: () => void;
+}
+
+/** The file operation that is running, shown below the panes. */
+export interface Busy {
+  label: string;
+  progress?: string;
+  cancel?: () => void;
+  stopping?: boolean;
 }
 
 export function useFileOperations(panes: Record<PaneId, PaneOperations>, onError: (message: string) => void) {
   const [nameRequest, setNameRequest] = useState<NameRequest | null>(null);
   const [deleteRequest, setDeleteRequest] = useState<DeleteRequest | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Busy | null>(null);
 
   /** Reloads the pane afterwards even on failure, since part of a batch may have gone through. */
-  async function run(pane: PaneId, label: string, work: () => Promise<void>) {
-    setBusy(label);
+  async function run(pane: PaneId, status: Busy, work: () => Promise<void>) {
+    setBusy(status);
     try {
       await work();
     } catch (caught) {
@@ -76,8 +91,28 @@ export function useFileOperations(panes: Record<PaneId, PaneOperations>, onError
     if (selected.length === 0) return;
     const paths = selected.map((entry) => entry.path);
     const label = selected.length === 1 ? `“${selected[0].name}”` : plural(selected.length, "item");
-    const go = () =>
-      void run(pane, trash ? `Moving ${label} to the Trash…` : `Deleting ${label}…`, () => panes[pane].remove(paths));
+    const go = () => {
+      const removal = panes[pane].remove(paths, (removed) =>
+        setBusy(
+          (current) =>
+            current && {
+              ...current,
+              progress: `${removed.toLocaleString()} ${removed === 1 ? "item" : "items"} deleted`,
+            },
+        ),
+      );
+      const { cancel } = removal;
+      const status: Busy = {
+        label: trash ? `Moving ${label} to the Trash…` : `Deleting ${label}…`,
+        cancel:
+          cancel &&
+          (() => {
+            setBusy((current) => current && { ...current, stopping: true });
+            cancel();
+          }),
+      };
+      void run(pane, status, () => removal.done);
+    };
     if (trash) {
       go();
     } else {
@@ -91,7 +126,7 @@ export function useFileOperations(panes: Record<PaneId, PaneOperations>, onError
 
   function move(pane: PaneId, entries: DirEntry[], folder: string) {
     const label = entries.length === 1 ? `“${entries[0].name}”` : plural(entries.length, "item");
-    void run(pane, `Moving ${label}…`, () =>
+    void run(pane, { label: `Moving ${label}…` }, () =>
       panes[pane].move(
         entries.map((entry) => entry.path),
         folder,

@@ -56,6 +56,18 @@ pub trait Backend: Send + Sync {
     /// Symlinks are removed, never followed, so a link to a directory does
     /// not take the directory's contents with it.
     async fn remove_all(&self, path: &RemotePath) -> Result<()> {
+        self.remove_all_reporting(path, &mut |_| {}).await
+    }
+
+    /// Like [`Backend::remove_all`], but calls `removed` with each file, link
+    /// and directory once it is gone. Dropping the future stops between two
+    /// removals and leaves the rest in place.
+    async fn remove_all_reporting(
+        &self,
+        path: &RemotePath,
+        // Spelled out, because `async_trait` would otherwise tie the path to one fixed lifetime.
+        removed: &mut (dyn for<'a> FnMut(&'a RemotePath) + Send),
+    ) -> Result<()> {
         if path.is_root() {
             return Err(Error::InvalidPath {
                 path: path.to_string(),
@@ -63,7 +75,9 @@ pub trait Backend: Send + Sync {
             });
         }
         if !self.symlink_metadata(path).await?.is_dir() {
-            return self.remove_file(path).await;
+            self.remove_file(path).await?;
+            removed(path);
+            return Ok(());
         }
 
         // Depth-first with an explicit stack, because recursive async functions need boxing.
@@ -72,6 +86,7 @@ pub trait Backend: Send + Sync {
         while let Some((directory, emptied)) = pending.pop() {
             if emptied {
                 self.remove_dir(&directory).await?;
+                removed(&directory);
                 continue;
             }
             pending.push((directory.clone(), true));
@@ -81,6 +96,7 @@ pub trait Backend: Send + Sync {
                     pending.push((entry.path, false));
                 } else {
                     self.remove_file(&entry.path).await?;
+                    removed(&entry.path);
                 }
             }
         }

@@ -137,6 +137,13 @@ export type TransferUpdate = { sessionId: number; id: number } & (
   | { type: "cancelled" }
 );
 
+/** How far a running deletion on the server got, sent a few times a second. */
+export interface DeletionProgress {
+  id: number;
+  /** Files, links and folders removed so far. */
+  removed: number;
+}
+
 export type ActivityLevel = "info" | "success" | "warning" | "error";
 
 /** One line of the activity log: connections, listings, transfers and errors. */
@@ -180,8 +187,15 @@ export const api = {
     invoke<string>("rename_remote", { sessionId, path, newName }),
   moveRemote: (sessionId: number, paths: string[], directory: string) =>
     invoke<void>("move_remote", { sessionId, paths, directory }),
-  /** Permanent, and takes everything inside folders with it. */
-  deleteRemote: (sessionId: number, paths: string[]) => invoke<void>("delete_remote", { sessionId, paths }),
+  /**
+   * Permanent, and takes everything inside folders with it. `deletionId` names it in `onDeletion` updates and for
+   * `cancelDeletion`; resolves normally when cancelled.
+   */
+  deleteRemote: (sessionId: number, paths: string[], deletionId: number) =>
+    invoke<void>("delete_remote", { sessionId, paths, deletionId }),
+  cancelDeletion: (deletionId: number) => invoke<void>("cancel_deletion", { deletionId }),
+  onDeletion: (handler: (progress: DeletionProgress) => void): Promise<UnlistenFn> =>
+    listen<DeletionProgress>("deletion", (event) => handler(event.payload)),
   createLocalDirectory: (directory: string, name: string) =>
     invoke<string>("create_local_directory", { directory, name }),
   createLocalFile: (directory: string, name: string) => invoke<string>("create_local_file", { directory, name }),

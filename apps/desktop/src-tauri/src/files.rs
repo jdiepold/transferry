@@ -3,19 +3,22 @@
 //! New names always arrive as a single name plus the folder they belong in, so a
 //! name like `../x` cannot reach outside that folder.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use std::time::Instant;
-
-use tauri::{AppHandle, State};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::oneshot;
 use transferry_core::{RemotePath, WriteMode};
 
 use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
-use crate::sessions::{SessionId, Sessions};
+use crate::sessions::{Session, SessionId, Sessions};
 use crate::transfers::safe_file_name;
 
 /// Returns the path of the new directory.
@@ -146,32 +149,121 @@ pub async fn move_remote(
     Ok(())
 }
 
+/// Deletions on the server that are still running, so they can be stopped.
+#[derive(Default)]
+pub struct Deletions(Mutex<HashMap<DeletionId, oneshot::Sender<()>>>);
+
+/// Chosen by the frontend, so it can match progress events before the command returns.
+pub type DeletionId = u64;
+
+/// How often a running deletion reports how far it got; folders can hold many thousands of entries.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeletionProgress {
+    id: DeletionId,
+    /// Files, links and folders removed so far, over all paths of the deletion.
+    removed: u64,
+}
+
 /// Deletes files and directories with everything inside them, permanently.
+/// Sends `deletion` events as it goes, and stops at the first failure or when
+/// [`cancel_deletion`] is called; what is gone by then stays gone.
 #[tauri::command]
 pub async fn delete_remote(
     session_id: SessionId,
     paths: Vec<String>,
+    deletion_id: DeletionId,
     app: AppHandle,
     sessions: State<'_, Sessions>,
+    deletions: State<'_, Deletions>,
 ) -> Result<(), CommandError> {
     let session = sessions.get(session_id).await?;
-    for path in paths {
+    let (cancel, cancelled) = oneshot::channel();
+    deletions.lock().insert(deletion_id, cancel);
+    let result = delete_remote_paths(&app, &session, &paths, deletion_id, cancelled).await;
+    deletions.lock().remove(&deletion_id);
+    result
+}
+
+async fn delete_remote_paths(
+    app: &AppHandle,
+    session: &Session,
+    paths: &[String],
+    id: DeletionId,
+    mut cancelled: oneshot::Receiver<()>,
+) -> Result<(), CommandError> {
+    let mut removed = 0;
+    let mut reported = Instant::now();
+    for (index, path) in paths.iter().enumerate() {
         let started = Instant::now();
-        let result = async {
-            session.backend.remove_all(&RemotePath::parse(&path)?).await?;
-            Ok(())
+        let before = removed;
+        let mut report = |_: &RemotePath| {
+            removed += 1;
+            if reported.elapsed() >= PROGRESS_INTERVAL {
+                reported = Instant::now();
+                let _ = app.emit("deletion", DeletionProgress { id, removed });
+            }
+        };
+        let outcome = async {
+            let path = RemotePath::parse(path)?;
+            tokio::select! {
+                result = session.backend.remove_all_reporting(&path, &mut report) => {
+                    result.map(|()| true).map_err(CommandError::from)
+                }
+                _ = &mut cancelled => Ok(false),
+            }
         }
         .await;
-        record(
-            &app,
-            Some(&session.label),
-            &result,
-            |()| format!("Deleted {path} in {}", took(started.elapsed())),
-            || format!("Could not delete {path}"),
-        );
-        result?;
+        let count = items(removed - before);
+        match outcome {
+            Ok(true) => Event::new(
+                Level::Success,
+                format!("Deleted {path} ({count}) in {}", took(started.elapsed())),
+            ),
+            Ok(false) => {
+                let mut event = Event::new(Level::Warning, format!("Stopped deleting {path} after {count}"));
+                let left = paths.len() - index - 1;
+                if left > 0 {
+                    event = event.detail(format!("Did not start on the remaining {}", items(left as u64)));
+                }
+                event.connection(&session.label).record(app);
+                return Ok(());
+            }
+            Err(ref error) if removed == before => {
+                Event::new(Level::Error, format!("Could not delete {path}")).detail(error.message())
+            }
+            Err(ref error) => Event::new(Level::Error, format!("Could not delete all of {path}"))
+                .detail(format!("{} ({count} deleted before that)", error.message())),
+        }
+        .connection(&session.label)
+        .record(app);
+        outcome?;
     }
     Ok(())
+}
+
+/// Stops a running deletion between two entries. Does nothing when it has already finished.
+#[tauri::command]
+pub fn cancel_deletion(deletion_id: DeletionId, deletions: State<'_, Deletions>) {
+    if let Some(cancel) = deletions.lock().remove(&deletion_id) {
+        let _ = cancel.send(());
+    }
+}
+
+impl Deletions {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DeletionId, oneshot::Sender<()>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn items(count: u64) -> String {
+    if count == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{count} items")
+    }
 }
 
 #[tauri::command]
