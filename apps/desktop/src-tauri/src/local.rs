@@ -22,15 +22,31 @@ pub struct Crumb {
 }
 
 /// Lists a folder on this computer, the home folder when `path` is not given.
+///
+/// With `nearest`, a folder that no longer exists is replaced by its closest existing parent, or the home
+/// folder, so a remembered folder that was moved or deleted still opens somewhere useful.
 #[tauri::command]
-pub async fn list_local_directory(path: Option<PathBuf>) -> Result<LocalDirectory, CommandError> {
+pub async fn list_local_directory(path: Option<PathBuf>, nearest: bool) -> Result<LocalDirectory, CommandError> {
+    let home = || std::env::home_dir().ok_or_else(|| CommandError::other("could not find the home folder"));
     let path = match path {
+        Some(path) if nearest => match nearest_existing_folder(&path) {
+            Some(folder) => folder.to_path_buf(),
+            None => home()?,
+        },
         Some(path) => path,
-        None => std::env::home_dir().ok_or_else(|| CommandError::other("could not find the home folder"))?,
+        None => home()?,
     };
     tauri::async_runtime::spawn_blocking(move || read_directory(&path))
         .await
         .map_err(|error| CommandError::other(error.to_string()))?
+}
+
+/// Only absolute paths, so a stray relative path never resolves against the app's working directory.
+fn nearest_existing_folder(path: &Path) -> Option<&Path> {
+    if !path.is_absolute() {
+        return None;
+    }
+    path.ancestors().find(|ancestor| ancestor.is_dir())
 }
 
 fn read_directory(path: &Path) -> Result<LocalDirectory, CommandError> {
@@ -121,6 +137,23 @@ mod tests {
             listing.crumbs.first().unwrap().path,
             dir.ancestors().last().unwrap().to_str().unwrap()
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_folder_falls_back_to_its_nearest_existing_parent() {
+        let dir = std::env::temp_dir().join(format!("transferry-nearest-{}", std::process::id()));
+        fs::create_dir_all(dir.join("kept")).unwrap();
+
+        assert_eq!(
+            nearest_existing_folder(&dir.join("kept")),
+            Some(dir.join("kept").as_path())
+        );
+        assert_eq!(
+            nearest_existing_folder(&dir.join("kept").join("gone").join("deeper")),
+            Some(dir.join("kept").as_path())
+        );
+        assert_eq!(nearest_existing_folder(Path::new("relative/folder")), None);
         fs::remove_dir_all(dir).unwrap();
     }
 }
