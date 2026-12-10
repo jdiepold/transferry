@@ -4,10 +4,9 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState } from "react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { ChevronDownIcon, FolderIcon } from "./Icons";
-import { isMac } from "./layout";
+import { fileManager, isMac } from "./layout";
 
 export const chooseFolderShortcut = isMac ? "⌘O" : "Ctrl+O";
-const fileManager = isMac ? "Finder" : navigator.userAgent.includes("Windows") ? "Explorer" : "File Manager";
 
 /** Asks for a folder with the system's own dialog, starting in `current`. */
 export async function chooseLocalFolder(current: string | undefined): Promise<string | null> {

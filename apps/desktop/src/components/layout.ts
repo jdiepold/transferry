@@ -1,5 +1,7 @@
 export const isMac = navigator.userAgent.includes("Mac");
 
+export const fileManager = isMac ? "Finder" : navigator.userAgent.includes("Windows") ? "Explorer" : "File Manager";
+
 export const sidebarShortcut = isMac ? "⌘B" : "Ctrl+B";
 
 /** Ctrl on Windows and Linux, ⌘ on macOS, plus `key`. */

@@ -36,6 +36,18 @@ export function App() {
   const pendingServer = pending && servers.servers.find((server) => server.id === pending.serverId);
 
   useEffect(() => {
+    // The macOS app menu has the same shortcut; elsewhere this is the only way in.
+    const openSettings = (event: KeyboardEvent) => {
+      if (isShortcut(event, ",")) {
+        event.preventDefault();
+        void api.openSettings();
+      }
+    };
+    window.addEventListener("keydown", openSettings);
+    return () => window.removeEventListener("keydown", openSettings);
+  }, []);
+
+  useEffect(() => {
     if (managerShown) return;
     const toggle = (event: KeyboardEvent) => {
       if (isShortcut(event, "b")) {

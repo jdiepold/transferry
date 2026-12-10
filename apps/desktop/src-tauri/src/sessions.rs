@@ -17,12 +17,9 @@ use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
 use crate::secrets::{Secret, Secrets};
 use crate::servers::AuthMethod;
+use crate::settings::SettingsStore;
 
 pub type SessionId = u32;
-
-/// Transfers that run at the same time on one connection. Most servers are
-/// happy with a few; more mainly helps with many small files.
-const CONCURRENT_TRANSFERS: usize = 3;
 
 /// Open connections, keyed by an id the frontend holds on to.
 #[derive(Default)]
@@ -112,7 +109,9 @@ pub async fn connect(
     request: ConnectRequest,
     app: AppHandle,
     sessions: State<'_, Sessions>,
+    settings: State<'_, SettingsStore>,
 ) -> Result<SessionInfo, CommandError> {
+    let settings = settings.get();
     let known_hosts =
         SftpConfig::default_known_hosts().ok_or_else(|| CommandError::other("could not find the home directory"))?;
     let label = format!("{}@{}", request.username, request.host);
@@ -164,6 +163,7 @@ pub async fn connect(
             known_hosts,
             trusted_fingerprint: request.trusted_fingerprint,
             replace_fingerprint: request.replace_fingerprint,
+            keepalive: settings.keep_alive(),
         })
         .await?;
         let home = backend.home().await?;
@@ -194,7 +194,7 @@ pub async fn connect(
 
     let id = sessions.next_id.fetch_add(1, Ordering::Relaxed);
     let backend: Arc<dyn Backend> = Arc::new(backend);
-    let (transfers, events) = Transfers::new(backend.clone(), CONCURRENT_TRANSFERS);
+    let (transfers, events) = Transfers::new(backend.clone(), settings.concurrent_transfers);
     crate::transfers::forward_events(app, id, label.clone(), events);
 
     let session = Arc::new(Session {

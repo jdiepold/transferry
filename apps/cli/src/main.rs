@@ -218,6 +218,7 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
         known_hosts: SftpConfig::default_known_hosts().context("could not find the home directory")?,
         trusted_fingerprint: None,
         replace_fingerprint: None,
+        keepalive: Some(SftpConfig::DEFAULT_KEEPALIVE),
     };
     let path = RemotePath::parse(&percent_decode(url.path()))?;
 

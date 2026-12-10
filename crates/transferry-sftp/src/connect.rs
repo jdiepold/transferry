@@ -26,6 +26,8 @@ pub struct SftpConfig {
     /// Fingerprint of a changed host key the user confirmed. Its old
     /// `known_hosts` entries are replaced; any other new key is still rejected.
     pub replace_fingerprint: Option<String>,
+    /// How often an idle connection is pinged so that routers and the server keep it open; `None` never.
+    pub keepalive: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -53,6 +55,8 @@ impl std::fmt::Debug for Auth {
 }
 
 impl SftpConfig {
+    pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(30);
+
     /// `~/.ssh/known_hosts`, shared with the OpenSSH command line tools.
     pub fn default_known_hosts() -> Option<PathBuf> {
         std::env::home_dir().map(|home| home.join(".ssh").join("known_hosts"))
@@ -63,7 +67,7 @@ impl SftpBackend {
     pub async fn connect(config: SftpConfig) -> Result<Self> {
         let ssh_config = Arc::new(client::Config {
             inactivity_timeout: None,
-            keepalive_interval: Some(Duration::from_secs(30)),
+            keepalive_interval: config.keepalive,
             ..Default::default()
         });
         let verifier = HostKeyVerifier {

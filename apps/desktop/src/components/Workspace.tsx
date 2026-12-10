@@ -377,7 +377,7 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
         <button
           type="button"
           disabled={selectedRemote.length === 0}
-          title="Save to your Downloads folder"
+          title="Save to your download folder"
           onClick={() => void download(selectedRemote, false)}
           className="pill shrink-0 bg-(--accent) text-white shadow-[0_6px_16px_rgb(3_105_161/0.35)] hover:bg-(--accent-hover) disabled:opacity-40 disabled:shadow-none"
         >

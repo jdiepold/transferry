@@ -22,6 +22,7 @@ fn config(known_hosts: PathBuf) -> Option<SftpConfig> {
         known_hosts,
         trusted_fingerprint: None,
         replace_fingerprint: None,
+        keepalive: Some(SftpConfig::DEFAULT_KEEPALIVE),
     })
 }
 
