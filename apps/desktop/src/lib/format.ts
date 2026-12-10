@@ -12,22 +12,22 @@ export function formatSize(bytes: number): string {
   return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
+// Building a formatter is far slower than using one, and a folder can have tens of thousands of rows.
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const dayWithYearFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+
 export function formatDate(seconds: number): string {
   const date = new Date(seconds * 1000);
-  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   const today = new Date();
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
 
+  if (date.getFullYear() !== today.getFullYear()) return dayWithYearFormat.format(date);
+  const time = timeFormat.format(date);
   if (date.toDateString() === today.toDateString()) return `Today, ${time}`;
   if (date.toDateString() === yesterday.toDateString()) return `Yesterday, ${time}`;
-  const sameYear = date.getFullYear() === today.getFullYear();
-  const day = date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: sameYear ? undefined : "numeric",
-  });
-  return sameYear ? `${day}, ${time}` : day;
+  return `${dayFormat.format(date)}, ${time}`;
 }
 
 /** `ls -l` style, e.g. `drwxr-xr-x`. */
@@ -47,10 +47,13 @@ export function formatDuration(seconds: number): string {
   return `${hours} h ${Math.round((seconds % 3600) / 60)} min`;
 }
 
+// `localeCompare` with options builds a collator on every call, which turns sorting a big folder into seconds.
+const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 export function sortEntries(entries: DirEntry[]): DirEntry[] {
   return [...entries].sort((a, b) => {
     if ((a.kind === "directory") !== (b.kind === "directory")) return a.kind === "directory" ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    return nameOrder.compare(a.name, b.name);
   });
 }
 
