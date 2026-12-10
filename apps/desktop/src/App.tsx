@@ -81,7 +81,7 @@ export function App() {
           onDisconnect={(sessionId) => void disconnect(sessionId)}
           connectingId={connectingInBackground}
           onConnectTo={(serverId) => connectTo(serverId, true)}
-          onOpenManager={() => openManager()}
+          onOpenManager={openManager}
           onCollapse={() => setSidebarOpen(false)}
         />
       )}

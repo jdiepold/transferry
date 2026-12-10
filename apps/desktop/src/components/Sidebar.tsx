@@ -1,5 +1,7 @@
+import { useState } from "react";
 import type { Connection, SavedServer } from "../lib/api";
-import { PowerIcon, ServerIcon, ServersIcon, SidebarIcon } from "./Icons";
+import { ContextMenu } from "./ContextMenu";
+import { ArrowRightIcon, PowerIcon, ServerIcon, ServersIcon, SidebarIcon } from "./Icons";
 import { isMac, sidebarShortcut } from "./layout";
 
 /**
@@ -16,9 +18,10 @@ interface Props {
   connectingId: string | null;
   onActivate: (sessionId: number) => void;
   onDisconnect: (sessionId: number) => void;
-  /** Opens the server manager with this saved server selected and connects, if its password is saved. */
+  /** Connects to this saved server; the server manager only appears when it needs input. */
   onConnectTo: (serverId: string) => void;
-  onOpenManager: () => void;
+  /** Opens the server manager, with this saved server selected when given. */
+  onOpenManager: (serverId?: string) => void;
   onCollapse: () => void;
 }
 
@@ -33,6 +36,9 @@ export function Sidebar({
   onOpenManager,
   onCollapse,
 }: Props) {
+  // A click only selects: connecting is always deliberate (double-click, Enter, the menu or the connect button).
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ serverId: string; x: number; y: number } | null>(null);
   const idle = servers.filter((server) => !connections.some((connection) => connection.serverId === server.id));
 
   return (
@@ -96,34 +102,80 @@ export function Sidebar({
             Saved servers
           </h2>
           <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
-            {idle.map((server) => (
-              <li key={server.id}>
-                <button
-                  type="button"
-                  title={`Connect to ${server.name || server.host}`}
-                  disabled={server.id === connectingId}
-                  onClick={() => onConnectTo(server.id)}
-                  className="flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left hover:bg-(--hover) disabled:hover:bg-transparent"
+            {idle.map((server) => {
+              const name = server.name || server.host;
+              const connecting = server.id === connectingId;
+              const selected = server.id === selectedId;
+              return (
+                <li
+                  key={server.id}
+                  className={`group flex items-center rounded-[10px] ${selected ? "bg-(--hover)" : "hover:bg-(--hover)"}`}
                 >
-                  <ServerIcon size={18} className="shrink-0 text-(--faint)" />
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{server.name || server.host}</span>
-                  {server.id === connectingId && (
-                    <span role="status" className="shrink-0 text-[11px] text-(--muted)">
-                      Connecting…
-                    </span>
+                  <button
+                    type="button"
+                    aria-current={selected}
+                    onClick={() => setSelectedId(server.id)}
+                    onDoubleClick={() => connecting || onConnectTo(server.id)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter") return;
+                      event.preventDefault();
+                      if (!connecting) onConnectTo(server.id);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setSelectedId(server.id);
+                      setMenu({ serverId: server.id, x: event.clientX, y: event.clientY });
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 p-2 text-left"
+                  >
+                    <ServerIcon size={18} className="shrink-0 text-(--faint)" />
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{name}</span>
+                    {connecting && (
+                      <span role="status" className="shrink-0 text-[11px] text-(--muted)">
+                        Connecting…
+                      </span>
+                    )}
+                  </button>
+                  {!connecting && (
+                    <button
+                      type="button"
+                      aria-label={`Connect to ${name}`}
+                      title="Connect"
+                      onClick={() => onConnectTo(server.id)}
+                      className={`mr-1 size-7 shrink-0 items-center justify-center rounded-full text-(--muted) group-hover:flex group-focus-within:flex hover:bg-(--hover) hover:text-(--accent) ${
+                        selected ? "flex" : "hidden"
+                      }`}
+                    >
+                      <ArrowRightIcon size={14} />
+                    </button>
                   )}
-                </button>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         </>
       )}
 
       <div data-tauri-drag-region className="flex-1" />
-      <button type="button" onClick={onOpenManager} className="pill glass w-full justify-center">
+      <button type="button" onClick={() => onOpenManager()} className="pill glass w-full justify-center">
         <ServersIcon size={15} />
         Server manager
       </button>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          items={[
+            {
+              label: "Connect",
+              disabled: menu.serverId === connectingId,
+              onSelect: () => onConnectTo(menu.serverId),
+            },
+            { label: "Edit…", onSelect: () => onOpenManager(menu.serverId) },
+          ]}
+        />
+      )}
     </aside>
   );
 }
