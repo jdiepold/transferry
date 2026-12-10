@@ -1,15 +1,18 @@
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useActivity } from "../hooks/useActivity";
 import { type Directory, useDirectory } from "../hooks/useDirectory";
 import { type PaneId, useFileDrop, usePaneDrag } from "../hooks/useDragAndDrop";
 import { type PaneOperations, useFileOperations } from "../hooks/useFileOperations";
 import { useTransfers } from "../hooks/useTransfers";
 import { api, type Crumb, type DirEntry, errorMessage, type Session } from "../lib/api";
 import { localName, localParent, plural, remoteCrumbs, remoteParent } from "../lib/format";
+import { ActivityLog } from "./ActivityLog";
 import { ConflictDialog, type PendingConflict } from "./ConflictDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilePane, type PaneCommand } from "./FilePane";
 import {
+  ActivityIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
   BackIcon,
@@ -44,6 +47,17 @@ export function Workspace({ session, onDisconnect }: Props) {
   const [conflict, setConflict] = useState<PendingConflict | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ pane: PaneId; onEntry: boolean; x: number; y: number } | null>(null);
+  const activity = useActivity();
+  const [showActivity, setShowActivity] = useState(false);
+  // Problems that arrived while the log was hidden get a badge on its button.
+  const lastActivityId = activity.entries.at(-1)?.id ?? -1;
+  const [seenActivityId, setSeenActivityId] = useState(lastActivityId);
+  const seenUpTo = showActivity ? lastActivityId : seenActivityId;
+  const unseenProblem = activity.entries.some((entry) => entry.id > seenUpTo && entry.level === "error");
+  const toggleActivity = () => {
+    setSeenActivityId(lastActivityId);
+    setShowActivity((shown) => !shown);
+  };
 
   const loadRemote = useCallback(
     async (path?: string) => {
@@ -320,6 +334,14 @@ export function Workspace({ session, onDisconnect }: Props) {
               >
                 <NewFolderIcon size={17} />
               </button>
+              <ToolbarButton
+                label={`${showActivity ? "Hide" : "Show"} activity${unseenProblem ? " (new errors)" : ""}`}
+                pressed={showActivity}
+                badge={unseenProblem}
+                onClick={toggleActivity}
+              >
+                <ActivityIcon size={17} />
+              </ToolbarButton>
               <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass">
                 <UploadIcon />
                 Upload
@@ -374,6 +396,15 @@ export function Workspace({ session, onDisconnect }: Props) {
           onResume={transfers.resume}
           onClearFinished={transfers.clearFinished}
         />
+
+        {showActivity && (
+          <ActivityLog
+            entries={activity.entries}
+            onClear={activity.clear}
+            onClose={toggleActivity}
+            className="h-[200px] shrink-0"
+          />
+        )}
       </section>
 
       {paneDrag.drag && (
@@ -482,11 +513,14 @@ const Separator = () => (
 function ToolbarButton({
   label,
   pressed,
+  badge = false,
   onClick,
   children,
 }: {
   label: string;
   pressed: boolean;
+  /** A red dot that asks for attention. */
+  badge?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -497,9 +531,10 @@ function ToolbarButton({
       aria-pressed={pressed}
       title={label}
       onClick={onClick}
-      className={`pill glass w-8 justify-center p-0 ${pressed ? "text-(--accent)" : ""}`}
+      className={`pill glass relative w-8 justify-center p-0 ${pressed ? "text-(--accent)" : ""}`}
     >
       {children}
+      {badge && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-(--danger)" />}
     </button>
   );
 }

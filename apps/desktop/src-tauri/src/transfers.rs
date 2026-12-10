@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -6,6 +8,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use transferry_core::RemotePath;
 use transferry_transfer::{OnConflict, Transfer, TransferEvent, TransferId};
 
+use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
 use crate::sessions::{SessionId, Sessions};
 
@@ -149,14 +152,84 @@ pub async fn cancel_transfer(
     Ok(())
 }
 
-/// Sends the events of one connection's transfers to the frontend as `transfer` events.
-pub fn forward_events(app: AppHandle, session_id: SessionId, mut events: UnboundedReceiver<TransferEvent>) {
+/// Sends the events of one connection's transfers to the frontend as `transfer` events,
+/// and how each one ended to the activity log.
+pub fn forward_events(
+    app: AppHandle,
+    session_id: SessionId,
+    connection: String,
+    mut events: UnboundedReceiver<TransferEvent>,
+) {
     tauri::async_runtime::spawn(async move {
+        let mut running = HashMap::new();
         while let Some(event) = events.recv().await {
+            let update = TransferUpdate::new(session_id, event);
+            if let Some(event) = activity(&mut running, &update) {
+                event.connection(&connection).record(&app);
+            }
             // Fails only while the window is closing, when nobody is listening anymore.
-            let _ = app.emit("transfer", TransferUpdate::new(session_id, event));
+            let _ = app.emit("transfer", update);
         }
     });
+}
+
+/// Remembers each transfer from `Queued` on, so the outcome can name the file and the time it took.
+struct Running {
+    direction: Direction,
+    name: String,
+    started: Option<Instant>,
+}
+
+fn activity(running: &mut HashMap<TransferId, Running>, update: &TransferUpdate) -> Option<Event> {
+    if let Change::Queued { direction, name, .. } = &update.change {
+        running.insert(
+            update.id,
+            Running {
+                direction: *direction,
+                name: name.clone(),
+                started: None,
+            },
+        );
+        return None;
+    }
+    if let Change::Started { .. } = update.change {
+        if let Some(transfer) = running.get_mut(&update.id) {
+            transfer.started = Some(Instant::now());
+        }
+        return None;
+    }
+    if let Change::Progress { .. } = update.change {
+        return None;
+    }
+
+    let Running {
+        direction,
+        name,
+        started,
+    } = running.remove(&update.id)?;
+    let noun = match direction {
+        Direction::Upload => "upload",
+        Direction::Download => "download",
+    };
+    Some(match &update.change {
+        Change::Finished { transferred } => {
+            let verb = match direction {
+                Direction::Upload => "Uploaded",
+                Direction::Download => "Downloaded",
+            };
+            let mut event = Event::new(Level::Success, format!("{verb} {name}")).bytes(*transferred);
+            if let Some(started) = started {
+                event = event.detail(format!("in {}", took(started.elapsed())));
+            }
+            event
+        }
+        Change::Skipped => Event::new(Level::Info, format!("Skipped {name}")).detail("It already exists"),
+        Change::Failed { error } => {
+            Event::new(Level::Error, format!("The {noun} of {name} failed")).detail(error.message())
+        }
+        Change::Cancelled => Event::new(Level::Info, format!("Stopped the {noun} of {name}")),
+        Change::Queued { .. } | Change::Started { .. } | Change::Progress { .. } => unreachable!("handled above"),
+    })
 }
 
 #[derive(Clone, Serialize)]

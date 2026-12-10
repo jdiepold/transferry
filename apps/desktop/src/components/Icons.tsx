@@ -113,3 +113,15 @@ export const NewFolderIcon = (props: IconProps) => (
     <path d="M12 10.5v5M9.5 13h5" />
   </Icon>
 );
+
+export const ActivityIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M3 12h4l3-7 4 14 3-7h4" />
+  </Icon>
+);
+
+export const CloseIcon = (props: IconProps) => (
+  <Icon strokeWidth={2} {...props}>
+    <path d="M6 6l12 12M18 6 6 18" />
+  </Icon>
+);
