@@ -8,6 +8,7 @@ mod sessions;
 mod transfers;
 
 use activity::ActivityLog;
+use files::Deletions;
 use secrets::Secrets;
 use sessions::Sessions;
 
@@ -19,6 +20,7 @@ pub fn run() {
         .manage(Sessions::default())
         .manage(ActivityLog::default())
         .manage(Secrets::default())
+        .manage(Deletions::default())
         .invoke_handler(tauri::generate_handler![
             sessions::connect,
             sessions::disconnect,
@@ -33,6 +35,7 @@ pub fn run() {
             files::rename_remote,
             files::move_remote,
             files::delete_remote,
+            files::cancel_deletion,
             files::create_local_directory,
             files::create_local_file,
             files::rename_local,
