@@ -1,14 +1,17 @@
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useActivity } from "../hooks/useActivity";
 import { type Directory, useDirectory } from "../hooks/useDirectory";
 import { type PaneId, useFileDrop, usePaneDrag } from "../hooks/useDragAndDrop";
 import { usePersistentState } from "../hooks/usePersistentState";
 import { useTransfers } from "../hooks/useTransfers";
 import { api, type Crumb, type DirEntry, errorMessage, type Session } from "../lib/api";
 import { localName, localParent, plural, remoteCrumbs, remoteParent } from "../lib/format";
+import { ActivityLog } from "./ActivityLog";
 import { ConflictDialog, type PendingConflict } from "./ConflictDialog";
 import { FilePane } from "./FilePane";
 import {
+  ActivityIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
   BackIcon,
@@ -26,8 +29,8 @@ import { TransferList } from "./TransferList";
 const thisComputer = isMac ? "This Mac" : navigator.userAgent.includes("Windows") ? "This PC" : "This computer";
 
 const DEFAULT_LOCAL_SHARE = 50;
-const DEFAULT_TRANSFERS_HEIGHT = 210;
-const MIN_TRANSFERS_HEIGHT = 96;
+const DEFAULT_BOTTOM_HEIGHT = 210;
+const MIN_BOTTOM_HEIGHT = 96;
 const MIN_FILES_HEIGHT = 200;
 
 interface Props {
@@ -44,12 +47,23 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
   const [showLocal, setShowLocal] = useState(false);
   // In percent of the width both panes share.
   const [localShare, setLocalShare] = usePersistentState("layout.localShare", DEFAULT_LOCAL_SHARE);
-  const [transfersHeight, setTransfersHeight] = usePersistentState("layout.transfersHeight", DEFAULT_TRANSFERS_HEIGHT);
+  const [bottomHeight, setBottomHeight] = usePersistentState("layout.bottomPanelHeight", DEFAULT_BOTTOM_HEIGHT);
   const panesRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const [filter, setFilter] = useState("");
   const [conflict, setConflict] = useState<PendingConflict | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const activity = useActivity();
+  const [showActivity, setShowActivity] = useState(false);
+  // Problems that arrived while the log was hidden get a badge on its button.
+  const lastActivityId = activity.entries.at(-1)?.id ?? -1;
+  const [seenActivityId, setSeenActivityId] = useState(lastActivityId);
+  const seenUpTo = showActivity ? lastActivityId : seenActivityId;
+  const unseenProblem = activity.entries.some((entry) => entry.id > seenUpTo && entry.level === "error");
+  const toggleActivity = () => {
+    setSeenActivityId(lastActivityId);
+    setShowActivity((shown) => !shown);
+  };
 
   const loadRemote = useCallback(
     async (path?: string) => {
@@ -155,8 +169,8 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
       </ToolbarButton>
     </>
   );
-  const maxTransfersHeight = () =>
-    Math.max(MIN_TRANSFERS_HEIGHT, (workspaceRef.current?.clientHeight ?? 600) - MIN_FILES_HEIGHT);
+  const maxBottomHeight = () =>
+    Math.max(MIN_BOTTOM_HEIGHT, (workspaceRef.current?.clientHeight ?? 600) - MIN_FILES_HEIGHT);
 
   async function chooseFilesToUpload() {
     const paths = await pickFiles({ multiple: true, title: "Upload files" });
@@ -253,6 +267,14 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
             >
               <LocalPaneIcon size={17} />
             </ToolbarButton>
+            <ToolbarButton
+              label={`${showActivity ? "Hide" : "Show"} activity${unseenProblem ? " (new errors)" : ""}`}
+              pressed={showActivity}
+              badge={unseenProblem}
+              onClick={toggleActivity}
+            >
+              <ActivityIcon size={17} />
+            </ToolbarButton>
             <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass">
               <UploadIcon />
               Upload
@@ -292,29 +314,42 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
         </div>
       )}
 
-      {transfers.items.length > 0 && (
-        <Splitter
-          orientation="horizontal"
-          label="Resize transfers"
-          // Dragging down shrinks the panel below.
-          value={Math.min(transfersHeight, maxTransfersHeight())}
-          min={MIN_TRANSFERS_HEIGHT}
-          max={maxTransfersHeight()}
-          step={24}
-          perPixel={() => -1}
-          onChange={setTransfersHeight}
-          onReset={() => setTransfersHeight(DEFAULT_TRANSFERS_HEIGHT)}
-          className="-my-2.5 h-2.5"
-        />
+      {/* Transfers and the activity log share one bottom panel, side by side when both are shown. */}
+      {(transfers.items.length > 0 || showActivity) && (
+        <>
+          <Splitter
+            orientation="horizontal"
+            label="Resize transfers and activity"
+            // Dragging down shrinks the panel below.
+            value={Math.min(bottomHeight, maxBottomHeight())}
+            min={MIN_BOTTOM_HEIGHT}
+            max={maxBottomHeight()}
+            step={24}
+            perPixel={() => -1}
+            onChange={setBottomHeight}
+            onReset={() => setBottomHeight(DEFAULT_BOTTOM_HEIGHT)}
+            className="-my-2.5 h-2.5"
+          />
+          <div className="flex shrink-0 gap-2.5" style={{ height: Math.min(bottomHeight, maxBottomHeight()) }}>
+            <TransferList
+              className="min-w-0 flex-1"
+              items={transfers.items}
+              onPause={transfers.pause}
+              onCancel={transfers.cancel}
+              onResume={transfers.resume}
+              onClearFinished={transfers.clearFinished}
+            />
+            {showActivity && (
+              <ActivityLog
+                entries={activity.entries}
+                onClear={activity.clear}
+                onClose={toggleActivity}
+                className="min-w-0 flex-1"
+              />
+            )}
+          </div>
+        </>
       )}
-      <TransferList
-        height={Math.min(transfersHeight, maxTransfersHeight())}
-        items={transfers.items}
-        onPause={transfers.pause}
-        onCancel={transfers.cancel}
-        onResume={transfers.resume}
-        onClearFinished={transfers.clearFinished}
-      />
 
       {paneDrag.drag && (
         <div
@@ -418,11 +453,14 @@ const Separator = () => (
 function ToolbarButton({
   label,
   pressed,
+  badge = false,
   onClick,
   children,
 }: {
   label: string;
   pressed: boolean;
+  /** A red dot that asks for attention. */
+  badge?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -433,9 +471,10 @@ function ToolbarButton({
       aria-pressed={pressed}
       title={label}
       onClick={onClick}
-      className={`pill glass w-8 justify-center p-0 ${pressed ? "text-(--accent)" : ""}`}
+      className={`pill glass relative w-8 justify-center p-0 ${pressed ? "text-(--accent)" : ""}`}
     >
       {children}
+      {badge && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-(--danger)" />}
     </button>
   );
 }

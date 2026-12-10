@@ -2,8 +2,7 @@ import type { TransferItem } from "../hooks/useTransfers";
 import { formatDuration, formatSize } from "../lib/format";
 
 interface Props {
-  /** Of the whole panel, in pixels. */
-  height: number;
+  className?: string;
   items: TransferItem[];
   onPause: (item: TransferItem) => void;
   onCancel: (item: TransferItem) => void;
@@ -11,7 +10,7 @@ interface Props {
   onClearFinished: () => void;
 }
 
-export function TransferList({ height, items, onPause, onCancel, onResume, onClearFinished }: Props) {
+export function TransferList({ className = "", items, onPause, onCancel, onResume, onClearFinished }: Props) {
   if (items.length === 0) return null;
 
   const count = (status: TransferItem["status"]) => items.filter((item) => item.status === status).length;
@@ -29,8 +28,7 @@ export function TransferList({ height, items, onPause, onCancel, onResume, onCle
   return (
     <section
       aria-labelledby="transfers-title"
-      className="glass flex shrink-0 flex-col rounded-2xl px-4 pt-3 pb-2"
-      style={{ height }}
+      className={`glass flex flex-col rounded-2xl px-4 pt-3 pb-2 ${className}`}
     >
       <div className="mb-1.5 flex items-center gap-2.5">
         <h2 id="transfers-title" className="text-[13px] font-semibold">
@@ -62,7 +60,7 @@ function TransferRow({
   onPause,
   onCancel,
   onResume,
-}: Omit<Props, "height" | "items" | "onClearFinished"> & { item: TransferItem }) {
+}: Omit<Props, "className" | "items" | "onClearFinished"> & { item: TransferItem }) {
   const tone =
     item.status === "failed" ? "text-(--danger)" : item.status === "done" ? "text-(--success)" : "text-(--accent)";
   const barTone =

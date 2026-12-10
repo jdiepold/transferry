@@ -20,6 +20,7 @@
   --accent-hover: #075985;
   --accent-soft: rgb(3 105 161 / 0.12);
   --danger: #b91c1c;
+  --warning: #b45309;
   --success: #15803d;
 }
 
@@ -40,6 +41,7 @@
     --accent-hover: #0369a1;
     --accent-soft: rgb(56 189 248 / 0.16);
     --danger: #f87171;
+    --warning: #fbbf24;
     --success: #4ade80;
   }
 }
