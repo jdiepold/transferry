@@ -10,6 +10,11 @@ function paneAt(x: number, y: number): PaneId | null {
   return pane === "local" || pane === "remote" ? pane : null;
 }
 
+/** The folder row under a point, found through its `data-folder` attribute. */
+function folderAt(x: number, y: number): string | null {
+  return document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-folder]")?.dataset.folder ?? null;
+}
+
 /**
  * Files dragged in from Finder or Explorer. Tauri hands over real paths, which
  * the browser's own drop events would not.
@@ -48,32 +53,47 @@ interface PaneDrag {
   x: number;
   y: number;
   over: PaneId | null;
+  /** A folder row under the pointer that is not itself being dragged. */
+  folder: string | null;
 }
 
 /**
- * Dragging rows from one pane to the other. Built on pointer events, because
- * HTML5 drag and drop conflicts with Tauri's file drop on Windows.
+ * Dragging rows to the other pane, or onto a folder row. Built on pointer
+ * events, because HTML5 drag and drop conflicts with Tauri's file drop on Windows.
  */
-export function usePaneDrag(onDrop: (entries: DirEntry[], from: PaneId, to: PaneId) => void) {
+export function usePaneDrag(onDrop: (entries: DirEntry[], from: PaneId, to: PaneId, folder: string | null) => void) {
   const [drag, setDrag] = useState<PaneDrag | null>(null);
   const onDropRef = useRef(onDrop);
   onDropRef.current = onDrop;
 
   const start = useCallback((source: PaneId, entries: DirEntry[], x: number, y: number) => {
-    setDrag({ source, entries, x, y, over: paneAt(x, y) });
+    const dragged = new Set(entries.map((entry) => entry.path));
+    const targetFolder = (x: number, y: number) => {
+      const folder = folderAt(x, y);
+      return folder && !dragged.has(folder) ? folder : null;
+    };
+    setDrag({ source, entries, x, y, over: paneAt(x, y), folder: targetFolder(x, y) });
 
     const move = (event: PointerEvent) =>
       setDrag(
         (current) =>
-          current && { ...current, x: event.clientX, y: event.clientY, over: paneAt(event.clientX, event.clientY) },
+          current && {
+            ...current,
+            x: event.clientX,
+            y: event.clientY,
+            over: paneAt(event.clientX, event.clientY),
+            folder: targetFolder(event.clientX, event.clientY),
+          },
       );
     const stop = (event: PointerEvent) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
       setDrag(null);
-      const target = event.type === "pointerup" ? paneAt(event.clientX, event.clientY) : null;
-      if (target && target !== source) onDropRef.current(entries, source, target);
+      if (event.type !== "pointerup") return;
+      const target = paneAt(event.clientX, event.clientY);
+      const folder = targetFolder(event.clientX, event.clientY);
+      if (target && (target !== source || folder)) onDropRef.current(entries, source, target, folder);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", stop);

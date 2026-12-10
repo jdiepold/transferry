@@ -65,6 +65,7 @@ export interface CommandError {
     | "host_key"
     | "authentication"
     | "not_found"
+    | "already_exists"
     | "permission_denied"
     | "connection"
     | "other";
@@ -121,6 +122,25 @@ export const api = {
   listDirectory: (sessionId: number, path: string) => invoke<DirEntry[]>("list_directory", { sessionId, path }),
   /** The home folder when `path` is not given. */
   listLocalDirectory: (path?: string) => invoke<LocalDirectory>("list_local_directory", { path: path ?? null }),
+
+  /** Each returns the path of the new or renamed entry. */
+  createRemoteDirectory: (sessionId: number, directory: string, name: string) =>
+    invoke<string>("create_remote_directory", { sessionId, directory, name }),
+  createRemoteFile: (sessionId: number, directory: string, name: string) =>
+    invoke<string>("create_remote_file", { sessionId, directory, name }),
+  renameRemote: (sessionId: number, path: string, newName: string) =>
+    invoke<string>("rename_remote", { sessionId, path, newName }),
+  moveRemote: (sessionId: number, paths: string[], directory: string) =>
+    invoke<void>("move_remote", { sessionId, paths, directory }),
+  /** Permanent, and takes everything inside folders with it. */
+  deleteRemote: (sessionId: number, paths: string[]) => invoke<void>("delete_remote", { sessionId, paths }),
+  createLocalDirectory: (directory: string, name: string) =>
+    invoke<string>("create_local_directory", { directory, name }),
+  createLocalFile: (directory: string, name: string) => invoke<string>("create_local_file", { directory, name }),
+  renameLocal: (path: string, newName: string) => invoke<string>("rename_local", { path, newName }),
+  moveLocal: (paths: string[], directory: string) => invoke<void>("move_local", { paths, directory }),
+  /** Moves to the Trash or Recycle Bin. */
+  trashLocal: (paths: string[]) => invoke<void>("trash_local", { paths }),
 
   upload: (sessionId: number, localPaths: string[], remoteDir: string, onConflict: Conflict) =>
     invoke<void>("upload", { sessionId, localPaths, remoteDir, onConflict }),

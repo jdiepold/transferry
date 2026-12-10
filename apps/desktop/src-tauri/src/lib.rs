@@ -1,5 +1,6 @@
 mod activity;
 mod error;
+mod files;
 mod local;
 mod servers;
 mod sessions;
@@ -22,6 +23,16 @@ pub fn run() {
             local::list_local_directory,
             servers::list_servers,
             servers::save_servers,
+            files::create_remote_directory,
+            files::create_remote_file,
+            files::rename_remote,
+            files::move_remote,
+            files::delete_remote,
+            files::create_local_directory,
+            files::create_local_file,
+            files::rename_local,
+            files::move_local,
+            files::trash_local,
             transfers::upload,
             transfers::download,
             transfers::resume_transfer,

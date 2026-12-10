@@ -16,10 +16,18 @@ interface Props {
   showPermissions?: boolean;
   dropHint?: string;
   highlighted: boolean;
+  /** The folder row that rows dragged within this pane would be moved into. */
+  dropFolder?: string | null;
   onDragOut: (entries: DirEntry[], x: number, y: number) => void;
+  /** Right-click on a row, or on the empty area with `entry` null. */
+  onContextMenu: (entry: DirEntry | null, x: number, y: number) => void;
+  onCommand: (command: PaneCommand) => void;
 }
 
+export type PaneCommand = "rename" | "delete" | "newFolder";
+
 const DRAG_THRESHOLD = 5;
+const isMac = navigator.userAgent.includes("Mac");
 const ROW_HEIGHT = 30;
 /** The list's top padding (`py-1`), above the first row. */
 const LIST_INSET = 4;
@@ -34,7 +42,10 @@ export function FilePane({
   showPermissions = false,
   dropHint,
   highlighted,
+  dropFolder = null,
   onDragOut,
+  onContextMenu,
+  onCommand,
 }: Props) {
   const anchor = useRef<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -78,7 +89,8 @@ export function FilePane({
   }
 
   function onRowPointerDown(event: PointerEvent, entry: DirEntry) {
-    if (event.button !== 0) return;
+    // Control-click opens the context menu on macOS instead of selecting.
+    if (event.button !== 0 || (isMac && event.ctrlKey)) return;
     list.current?.focus();
     if (event.metaKey || event.ctrlKey || event.shiftKey) {
       select(entry, event);
@@ -121,6 +133,18 @@ export function FilePane({
       onSelectionChange(new Set(visible.map((entry) => entry.path)));
     } else if (event.key === "Enter" && selected.length === 1) {
       open(selected[0]);
+    } else if (event.key === "F2" && selected.length === 1) {
+      event.preventDefault();
+      onCommand("rename");
+    } else if (
+      selected.length > 0 &&
+      (event.key === "Delete" || (event.key === "Backspace" && (event.metaKey || event.ctrlKey)))
+    ) {
+      event.preventDefault();
+      onCommand("delete");
+    } else if (event.key.toLowerCase() === "n" && event.shiftKey && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      onCommand("newFolder");
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const last = selected.at(event.key === "ArrowDown" ? -1 : 0);
@@ -158,6 +182,14 @@ export function FilePane({
         tabIndex={0}
         onKeyDown={onKeyDown}
         onPointerDown={(event) => event.target === event.currentTarget && onSelectionChange(new Set())}
+        onContextMenu={(event) => {
+          // Rows handle their own menu; this is the empty area, spacers included.
+          if (event.target instanceof Element && event.target.closest("[role=option]")) return;
+          event.preventDefault();
+          list.current?.focus();
+          onSelectionChange(new Set());
+          onContextMenu(null, event.clientX, event.clientY);
+        }}
         className={`min-h-0 flex-1 overflow-y-auto px-1.5 py-1 outline-none ${loading ? "opacity-60" : ""}`}
       >
         {error ? (
@@ -171,6 +203,7 @@ export function FilePane({
             <div role="presentation" style={{ height: rows.before }} />
             {visible.slice(rows.first, rows.last).map((entry, offset) => {
               const selected = selection.has(entry.path);
+              const dropTarget = entry.kind === "directory" && entry.path === dropFolder;
               return (
                 <div
                   key={entry.path}
@@ -181,11 +214,19 @@ export function FilePane({
                   tabIndex={-1}
                   // Keep focus on the list: a focused row would take it along when it scrolls out of view and unmounts.
                   onMouseDown={(event) => event.preventDefault()}
+                  data-folder={entry.kind === "directory" ? entry.path : undefined}
                   onPointerDown={(event) => onRowPointerDown(event, entry)}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    list.current?.focus();
+                    // Like Finder: right-clicking outside the selection acts on that row alone.
+                    if (!selected) select(entry, { metaKey: false, ctrlKey: false, shiftKey: false });
+                    onContextMenu(entry, event.clientX, event.clientY);
+                  }}
                   onDoubleClick={() => open(entry)}
                   className={`grid h-[30px] shrink-0 items-center gap-3 rounded-lg px-3 text-[13px] ${gridColumns} ${
                     selected ? "bg-(--accent) text-white" : "hover:bg-(--hover)"
-                  }`}
+                  } ${dropTarget ? "ring-2 ring-(--accent) ring-inset" : ""}`}
                   style={columns}
                 >
                   <span className="flex min-w-0 items-center gap-2">

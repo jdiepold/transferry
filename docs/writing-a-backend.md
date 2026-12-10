@@ -23,6 +23,7 @@ impl Backend for MyBackend {
     fn capabilities(&self) -> Capabilities { /* ... */ }
     async fn list(&self, path: &RemotePath) -> Result<Vec<Entry>> { /* ... */ }
     async fn stat(&self, path: &RemotePath) -> Result<Metadata> { /* ... */ }
+    async fn symlink_metadata(&self, path: &RemotePath) -> Result<Metadata> { /* ... */ }
     async fn open_read(&self, path: &RemotePath, offset: u64) -> Result<BoxReader> { /* ... */ }
     async fn open_write(&self, path: &RemotePath, mode: WriteMode) -> Result<BoxWriter> { /* ... */ }
     async fn create_dir(&self, path: &RemotePath) -> Result<()> { /* ... */ }
@@ -38,6 +39,10 @@ Guidelines:
   badly. The conformance suite skips checks for missing capabilities.
 - **Map errors precisely.** A missing file must become `Error::NotFound(path)`, a denied operation
   `Error::PermissionDenied(path)`. The apps rely on these to show the right message.
+- **Never replace by accident.** `create_dir`, `rename` and `open_write` with `WriteMode::CreateNew` fail with
+  `Error::AlreadyExists(path)` when something is in the way, even where the protocol would silently overwrite.
+- **Don't follow symlinks when deleting.** `list` and `symlink_metadata` describe a link itself, so the default
+  `remove_all` deletes a link to a directory without touching what it points to.
 - **Writers persist on shutdown.** Data only has to be durable after `AsyncWriteExt::shutdown` returns, which lets
   object stores upload on close.
 - **Security first.** Verify server identities (host keys, TLS certificates) and surface unknown ones as errors the

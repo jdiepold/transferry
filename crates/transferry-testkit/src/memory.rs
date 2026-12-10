@@ -92,10 +92,6 @@ fn require_parent(tree: &BTreeMap<RemotePath, Node>, path: &RemotePath) -> Resul
     }
 }
 
-fn is_inside(path: &RemotePath, directory: &RemotePath) -> bool {
-    directory.is_root() || path.as_str().starts_with(&format!("{directory}/"))
-}
-
 #[async_trait]
 impl Backend for MemoryBackend {
     fn capabilities(&self) -> Capabilities {
@@ -130,6 +126,10 @@ impl Backend for MemoryBackend {
             .ok_or_else(|| Error::NotFound(path.clone()))
     }
 
+    async fn symlink_metadata(&self, path: &RemotePath) -> Result<Metadata> {
+        self.stat(path).await
+    }
+
     async fn open_read(&self, path: &RemotePath, offset: u64) -> Result<BoxReader> {
         match self.lock().get(path) {
             Some(Node::File(data)) => {
@@ -145,6 +145,7 @@ impl Backend for MemoryBackend {
         let mut tree = self.lock();
         require_parent(&tree, path)?;
         match tree.get_mut(path) {
+            Some(_) if mode == WriteMode::CreateNew => return Err(Error::AlreadyExists(path.clone())),
             Some(Node::Directory) => return Err(Error::Protocol(format!("{path} is a directory"))),
             Some(Node::File(data)) if mode == WriteMode::Overwrite => data.clear(),
             Some(Node::File(_)) => {}
@@ -183,7 +184,7 @@ impl Backend for MemoryBackend {
     async fn remove_dir(&self, path: &RemotePath) -> Result<()> {
         let mut tree = self.lock();
         require_directory(&tree, path)?;
-        if path.is_root() || tree.keys().any(|other| other != path && is_inside(other, path)) {
+        if path.is_root() || tree.keys().any(|other| other.is_inside(path)) {
             return Err(Error::Protocol(format!("{path} is not empty")));
         }
         tree.remove(path);
@@ -199,13 +200,13 @@ impl Backend for MemoryBackend {
         if tree.contains_key(to) {
             return Err(Error::AlreadyExists(to.clone()));
         }
-        if is_inside(to, from) {
+        if to.is_inside(from) {
             return Err(Error::Protocol(format!("cannot move {from} into itself")));
         }
 
         let moved: Vec<RemotePath> = tree
             .keys()
-            .filter(|path| *path == from || is_inside(path, from))
+            .filter(|path| *path == from || path.is_inside(from))
             .cloned()
             .collect();
         for old in moved {
