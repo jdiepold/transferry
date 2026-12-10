@@ -14,8 +14,8 @@ interface Props {
   onChange: (value: number) => void;
   /** On double-click, back to the default size. */
   onReset?: () => void;
-  /** `none` for a handle that draws its own line around the controls on top of it. */
-  look?: "handle" | "none";
+  /** `none` for a handle that draws its own line around the controls on top of it; `line` for a thin divider. */
+  look?: "handle" | "line" | "none";
   className?: string;
 }
 
@@ -101,6 +101,12 @@ export function Splitter({
           className={`rounded-full bg-(--faint)/50 transition-colors group-hover:bg-(--accent)/60 group-focus-visible:bg-(--accent) group-active:bg-(--accent) ${
             vertical ? "h-10 w-1" : "h-1 w-10"
           }`}
+        />
+      )}
+      {look === "line" && (
+        <span
+          aria-hidden="true"
+          className="h-3.5 w-px bg-(--line) transition-colors group-hover:bg-(--accent)/60 group-focus-visible:bg-(--accent) group-active:bg-(--accent)"
         />
       )}
     </div>

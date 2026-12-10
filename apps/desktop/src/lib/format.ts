@@ -50,10 +50,24 @@ export function formatDuration(seconds: number): string {
 // `localeCompare` with options builds a collator on every call, which turns sorting a big folder into seconds.
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-export function sortEntries(entries: DirEntry[]): DirEntry[] {
+export type SortKey = "name" | "size" | "modified" | "permissions";
+
+export interface SortOrder {
+  key: SortKey;
+  descending: boolean;
+}
+
+export const NAME_ORDER: SortOrder = { key: "name", descending: false };
+
+/** Folders stay on top in either direction, like Finder. */
+export function sortEntries(entries: DirEntry[], { key, descending }: SortOrder = NAME_ORDER): DirEntry[] {
+  const direction = descending ? -1 : 1;
   return [...entries].sort((a, b) => {
     if ((a.kind === "directory") !== (b.kind === "directory")) return a.kind === "directory" ? -1 : 1;
-    return nameOrder.compare(a.name, b.name);
+    if (key === "name") return nameOrder.compare(a.name, b.name) * direction;
+    // Missing values, like a folder's size, sort below every real one; ties keep A to Z.
+    const difference = (a[key] ?? -1) - (b[key] ?? -1);
+    return difference * direction || nameOrder.compare(a.name, b.name);
   });
 }
 

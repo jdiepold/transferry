@@ -142,6 +142,13 @@ export const NewFolderIcon = (props: IconProps) => (
   </Icon>
 );
 
+export const RefreshIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5" />
+    <path d="M20 3.5v5h-5" />
+  </Icon>
+);
+
 export const ActivityIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M3 12h4l3-7 4 14 3-7h4" />
