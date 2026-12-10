@@ -6,8 +6,9 @@ import { type PaneId, useFileDrop, usePaneDrag } from "../hooks/useDragAndDrop";
 import { type PaneOperations, useFileOperations } from "../hooks/useFileOperations";
 import { usePersistentState } from "../hooks/usePersistentState";
 import { useTransfers } from "../hooks/useTransfers";
-import { api, type Crumb, type DirEntry, errorMessage, type Session } from "../lib/api";
+import { api, type Crumb, type DirEntry, errorMessage, isCommandError, type Session } from "../lib/api";
 import { localName, localParent, plural, remoteCrumbs, remoteParent } from "../lib/format";
+import { lastFolders, rememberLocalFolder, rememberRemoteFolder } from "../lib/lastFolders";
 import { ActivityLog } from "./ActivityLog";
 import { ConflictDialog, type PendingConflict } from "./ConflictDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -41,6 +42,8 @@ const MIN_FILES_HEIGHT = 280;
 
 interface Props {
   session: Session;
+  /** The saved server this connection was opened from, which remembers the folders it was last left in. */
+  serverId: string | null;
   /** The saved server's name, or the host. */
   title: string;
   /** Only the active workspace is shown and reacts to shortcuts and dropped files; the others keep their state. */
@@ -49,7 +52,7 @@ interface Props {
   onShowSidebar: () => void;
 }
 
-export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }: Props) {
+export function Workspace({ session, serverId, title, active, sidebarOpen, onShowSidebar }: Props) {
   const [showLocal, setShowLocal] = useState(false);
   // In percent of the width both panes share.
   const [localShare, setLocalShare] = usePersistentState("layout.localShare", DEFAULT_LOCAL_SHARE);
@@ -72,17 +75,46 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
     setShowActivity((shown) => !shown);
   };
 
+  // Read once, so going back to the first folder later does not jump to wherever the user went since.
+  const [startFolders] = useState(() => lastFolders(serverId));
   const loadRemote = useCallback(
     async (path?: string) => {
-      const target = path ?? session.home;
-      return { path: target, crumbs: remoteCrumbs(target), entries: await api.listDirectory(session.id, target) };
+      const list = async (target: string) => ({
+        path: target,
+        crumbs: remoteCrumbs(target),
+        entries: await api.listDirectory(session.id, target),
+      });
+      if (path !== undefined) return list(path);
+      // A remembered folder that is gone opens its closest existing parent; anything else opens the home folder.
+      let target = startFolders.remote;
+      while (target) {
+        try {
+          return await list(target);
+        } catch (caught) {
+          if (!isCommandError(caught) || caught.kind !== "not_found" || target === "/") break;
+          target = remoteParent(target);
+        }
+      }
+      return list(session.home);
     },
-    [session],
+    [session, startFolders],
   );
-  const remote = useDirectory(loadRemote, session.home);
-  const local = useDirectory(useCallback((path?: string) => api.listLocalDirectory(path), []));
+  const remote = useDirectory(loadRemote);
+  const loadLocal = useCallback(
+    (path?: string) =>
+      path === undefined ? api.listLocalDirectory(startFolders.local, true) : api.listLocalDirectory(path),
+    [startFolders],
+  );
+  const local = useDirectory(loadLocal);
   const remotePath = remote.listing?.path;
   const localPath = local.listing?.path;
+
+  useEffect(() => {
+    if (localPath) rememberLocalFolder(serverId, localPath);
+  }, [serverId, localPath]);
+  useEffect(() => {
+    if (remotePath && serverId) rememberRemoteFolder(serverId, remotePath);
+  }, [serverId, remotePath]);
 
   const [remoteSelection, setRemoteSelection] = useSelection(remotePath);
   const [localSelection, setLocalSelection] = useSelection(localPath);

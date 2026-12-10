@@ -128,8 +128,12 @@ export const api = {
   savePassword: (serverId: string, password: string) => invoke<void>("save_password", { serverId, password }),
   forgetSecrets: (serverId: string) => invoke<void>("forget_secrets", { serverId }),
   listDirectory: (sessionId: number, path: string) => invoke<DirEntry[]>("list_directory", { sessionId, path }),
-  /** The home folder when `path` is not given. */
-  listLocalDirectory: (path?: string) => invoke<LocalDirectory>("list_local_directory", { path: path ?? null }),
+  /**
+   * The home folder when `path` is not given. With `nearest`, a folder that no longer exists falls back to its
+   * closest existing parent or the home folder.
+   */
+  listLocalDirectory: (path?: string, nearest = false) =>
+    invoke<LocalDirectory>("list_local_directory", { path: path ?? null, nearest }),
 
   /** Each returns the path of the new or renamed entry. */
   createRemoteDirectory: (sessionId: number, directory: string, name: string) =>

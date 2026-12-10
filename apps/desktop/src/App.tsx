@@ -6,6 +6,7 @@ import { Workspace } from "./components/Workspace";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useServers } from "./hooks/useServers";
 import { api, type Connection } from "./lib/api";
+import { forgetServerFolders } from "./lib/lastFolders";
 
 export function App() {
   const servers = useServers();
@@ -74,6 +75,7 @@ export function App() {
         <Workspace
           key={connection.session.id}
           session={connection.session}
+          serverId={connection.serverId}
           title={connection.title}
           active={!managerShown && connection.session.id === activeId}
           sidebarOpen={sidebarOpen}
@@ -89,7 +91,10 @@ export function App() {
           selected={selected}
           onSelect={setManagerSelection}
           onSave={servers.save}
-          onRemove={servers.remove}
+          onRemove={async (id) => {
+            await servers.remove(id);
+            forgetServerFolders(id);
+          }}
           onConnected={(connection) => {
             setConnections((current) => [...current, connection]);
             activate(connection.session.id);
