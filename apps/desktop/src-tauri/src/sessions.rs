@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -10,6 +10,7 @@ use transferry_core::{Backend, EntryKind, Metadata, RemotePath};
 use transferry_sftp::{Auth, SftpBackend, SftpConfig};
 use transferry_transfer::Transfers;
 
+use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
 
 pub type SessionId = u32;
@@ -26,6 +27,8 @@ pub struct Sessions {
 }
 
 pub struct Session {
+    /// `user@host`, as the activity log names the connection.
+    pub label: String,
     pub backend: Arc<dyn Backend>,
     pub transfers: Transfers,
 }
@@ -97,35 +100,86 @@ pub async fn connect(
     let known_hosts =
         SftpConfig::default_known_hosts().ok_or_else(|| CommandError::other("could not find the home directory"))?;
     let label = format!("{}@{}", request.username, request.host);
+    let address = format!("{}:{}", request.host, request.port);
+    let trusted = request
+        .trusted_fingerprint
+        .clone()
+        .or(request.replace_fingerprint.clone());
 
-    let backend = SftpBackend::connect(SftpConfig {
-        host: request.host,
-        port: request.port,
-        username: request.username,
-        auth: Auth::Password(request.password),
-        known_hosts,
-        trusted_fingerprint: request.trusted_fingerprint,
-        replace_fingerprint: request.replace_fingerprint,
-    })
-    .await?;
-    let home = backend.home().await?;
+    Event::new(Level::Info, format!("Connecting to {address}"))
+        .connection(&label)
+        .record(&app);
+    let started = Instant::now();
+    let connected = async {
+        let backend = SftpBackend::connect(SftpConfig {
+            host: request.host,
+            port: request.port,
+            username: request.username,
+            auth: Auth::Password(request.password),
+            known_hosts,
+            trusted_fingerprint: request.trusted_fingerprint,
+            replace_fingerprint: request.replace_fingerprint,
+        })
+        .await?;
+        let home = backend.home().await?;
+        Ok::<_, transferry_core::Error>((backend, home))
+    }
+    .await;
+    let (backend, home) = match connected {
+        Ok(connected) => connected,
+        Err(error) => {
+            let error = CommandError::from(error);
+            let event = if error.awaits_confirmation() {
+                Event::new(
+                    Level::Warning,
+                    format!("The host key of {address} needs your confirmation"),
+                )
+            } else {
+                Event::new(Level::Error, format!("Could not connect to {address}"))
+            };
+            event.connection(&label).detail(error.message()).record(&app);
+            return Err(error);
+        }
+    };
+
+    let mut event = Event::new(Level::Success, format!("Connected in {}", took(started.elapsed()))).connection(&label);
+    if let Some(fingerprint) = trusted {
+        event = event.detail(format!("Now trusting host key {fingerprint}"));
+    }
+    event.record(&app);
 
     let id = sessions.next_id.fetch_add(1, Ordering::Relaxed);
     let backend: Arc<dyn Backend> = Arc::new(backend);
     let (transfers, events) = Transfers::new(backend.clone(), CONCURRENT_TRANSFERS);
-    crate::transfers::forward_events(app, id, events);
+    crate::transfers::forward_events(app, id, label.clone(), events);
 
-    let session = Arc::new(Session { backend, transfers });
+    let session = Arc::new(Session {
+        label: label.clone(),
+        backend,
+        transfers,
+    });
     sessions.open.write().await.insert(id, session);
     Ok(SessionInfo { id, label, home })
 }
 
 #[tauri::command]
-pub async fn disconnect(session_id: SessionId, sessions: State<'_, Sessions>) -> Result<(), CommandError> {
+pub async fn disconnect(
+    session_id: SessionId,
+    app: AppHandle,
+    sessions: State<'_, Sessions>,
+) -> Result<(), CommandError> {
     let session = sessions.open.write().await.remove(&session_id);
     if let Some(session) = session {
         session.transfers.cancel_all();
-        session.backend.close().await?;
+        let closed = session.backend.close().await;
+        let event = match &closed {
+            Ok(()) => Event::new(Level::Info, "Disconnected"),
+            Err(error) => {
+                Event::new(Level::Warning, "Disconnected, but closing the connection failed").detail(error.to_string())
+            }
+        };
+        event.connection(&session.label).record(&app);
+        closed?;
     }
     Ok(())
 }
@@ -134,10 +188,31 @@ pub async fn disconnect(session_id: SessionId, sessions: State<'_, Sessions>) ->
 pub async fn list_directory(
     session_id: SessionId,
     path: String,
+    app: AppHandle,
     sessions: State<'_, Sessions>,
 ) -> Result<Vec<DirEntry>, CommandError> {
     let session = sessions.get(session_id).await?;
-    let entries = session.backend.list(&RemotePath::parse(&path)?).await?;
+    let started = Instant::now();
+    let entries = match session.backend.list(&RemotePath::parse(&path)?).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            let error = CommandError::from(error);
+            Event::new(Level::Error, format!("Could not open {path}"))
+                .connection(&session.label)
+                .detail(error.message())
+                .record(&app);
+            return Err(error);
+        }
+    };
+    Event::new(Level::Info, format!("Listed {path}"))
+        .connection(&session.label)
+        .detail(format!(
+            "{} {} in {}",
+            entries.len(),
+            if entries.len() == 1 { "item" } else { "items" },
+            took(started.elapsed())
+        ))
+        .record(&app);
 
     Ok(entries
         .into_iter()
