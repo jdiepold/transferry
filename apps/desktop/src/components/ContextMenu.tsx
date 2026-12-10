@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export type MenuItem =
   | { label: string; shortcut?: string; danger?: boolean; disabled?: boolean; onSelect: () => void }
@@ -15,7 +16,10 @@ interface Props {
 
 const EDGE = 8;
 
-/** A right-click menu at the pointer, kept inside the window. */
+/**
+ * A right-click menu at the pointer, kept inside the window. Rendered into `body`: inside a glass panel,
+ * `backdrop-filter` would make `fixed` relative to the panel and let the panes next to it cover the menu.
+ */
 export function ContextMenu({ x, y, items, onClose, anchor }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: x, top: y });
@@ -61,7 +65,7 @@ export function ContextMenu({ x, y, items, onClose, anchor }: Props) {
     buttons[(index + step + buttons.length) % buttons.length]?.focus();
   }
 
-  return (
+  return createPortal(
     <div
       ref={ref}
       role="menu"
@@ -94,6 +98,7 @@ export function ContextMenu({ x, y, items, onClose, anchor }: Props) {
           </button>
         ),
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
