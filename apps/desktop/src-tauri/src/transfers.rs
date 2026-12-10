@@ -1,0 +1,284 @@
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::mpsc::UnboundedReceiver;
+use transferry_core::RemotePath;
+use transferry_transfer::{OnConflict, Transfer, TransferEvent, TransferId};
+
+use crate::error::CommandError;
+use crate::sessions::{SessionId, Sessions};
+
+/// What to do with files that already exist at the destination.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Conflict {
+    Overwrite,
+    Skip,
+    Resume,
+    /// Downloads only: save under a free name like `report (1).pdf`.
+    KeepBoth,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Upload,
+    Download,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferRequest {
+    direction: Direction,
+    local: PathBuf,
+    remote: String,
+}
+
+#[tauri::command]
+pub async fn upload(
+    session_id: SessionId,
+    local_paths: Vec<PathBuf>,
+    remote_dir: String,
+    on_conflict: Conflict,
+    sessions: State<'_, Sessions>,
+) -> Result<(), CommandError> {
+    let on_conflict = match on_conflict {
+        Conflict::Overwrite => OnConflict::Overwrite,
+        Conflict::Skip => OnConflict::Skip,
+        Conflict::Resume => OnConflict::Resume,
+        Conflict::KeepBoth => {
+            return Err(CommandError::other(
+                "keeping both files is only available for downloads",
+            ));
+        }
+    };
+    let session = sessions.get(session_id).await?;
+    let remote_dir = RemotePath::parse(&remote_dir)?;
+
+    // Check every path before queueing any, so a bad one does not leave half a batch behind.
+    let uploads = local_paths
+        .into_iter()
+        .map(|local| {
+            let name = local
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| CommandError::other(format!("{} has no usable file name", local.display())))?;
+            let remote = remote_dir.join(name)?;
+            Ok(Transfer::Upload { local, remote })
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
+    for upload in uploads {
+        session.transfers.enqueue(upload, on_conflict);
+    }
+    Ok(())
+}
+
+/// Downloads into `local_dir`, or the user's Downloads folder when it is not given.
+#[tauri::command]
+pub async fn download(
+    session_id: SessionId,
+    remote_paths: Vec<String>,
+    local_dir: Option<PathBuf>,
+    on_conflict: Conflict,
+    app: AppHandle,
+    sessions: State<'_, Sessions>,
+) -> Result<(), CommandError> {
+    let local_dir = match local_dir {
+        Some(dir) => dir,
+        None => app
+            .path()
+            .download_dir()
+            .map_err(|error| CommandError::other(format!("could not find the Downloads folder: {error}")))?,
+    };
+    let session = sessions.get(session_id).await?;
+
+    let downloads = remote_paths
+        .iter()
+        .map(|path| {
+            let remote = RemotePath::parse(path)?;
+            let name = remote
+                .file_name()
+                .ok_or_else(|| CommandError::other("the root directory cannot be downloaded"))?;
+            let mut local = local_dir.join(safe_file_name(name)?);
+            if matches!(on_conflict, Conflict::KeepBoth) {
+                local = free_path(local);
+            }
+            Ok(Transfer::Download { remote, local })
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
+    let on_conflict = match on_conflict {
+        Conflict::Overwrite | Conflict::KeepBoth => OnConflict::Overwrite,
+        Conflict::Skip => OnConflict::Skip,
+        Conflict::Resume => OnConflict::Resume,
+    };
+    for download in downloads {
+        session.transfers.enqueue(download, on_conflict);
+    }
+    Ok(())
+}
+
+/// Queues a paused or failed transfer again, continuing where it stopped.
+#[tauri::command]
+pub async fn resume_transfer(
+    session_id: SessionId,
+    transfer: TransferRequest,
+    sessions: State<'_, Sessions>,
+) -> Result<(), CommandError> {
+    let remote = RemotePath::parse(&transfer.remote)?;
+    let local = transfer.local;
+    let transfer = match transfer.direction {
+        Direction::Upload => Transfer::Upload { local, remote },
+        Direction::Download => Transfer::Download { remote, local },
+    };
+    sessions
+        .get(session_id)
+        .await?
+        .transfers
+        .enqueue(transfer, OnConflict::Resume);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cancel_transfer(
+    session_id: SessionId,
+    id: TransferId,
+    sessions: State<'_, Sessions>,
+) -> Result<(), CommandError> {
+    sessions.get(session_id).await?.transfers.cancel(id);
+    Ok(())
+}
+
+/// Sends the events of one connection's transfers to the frontend as `transfer` events.
+pub fn forward_events(app: AppHandle, session_id: SessionId, mut events: UnboundedReceiver<TransferEvent>) {
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            // Fails only while the window is closing, when nobody is listening anymore.
+            let _ = app.emit("transfer", TransferUpdate::new(session_id, event));
+        }
+    });
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferUpdate {
+    session_id: SessionId,
+    id: TransferId,
+    #[serde(flatten)]
+    change: Change,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum Change {
+    Queued {
+        direction: Direction,
+        name: String,
+        local: String,
+        remote: RemotePath,
+    },
+    Started {
+        offset: u64,
+        total: Option<u64>,
+    },
+    Progress {
+        transferred: u64,
+        total: Option<u64>,
+    },
+    Finished {
+        transferred: u64,
+    },
+    Skipped,
+    Failed {
+        error: CommandError,
+    },
+    Cancelled,
+}
+
+impl TransferUpdate {
+    fn new(session_id: SessionId, event: TransferEvent) -> Self {
+        let id = event.id();
+        let change = match event {
+            TransferEvent::Queued { transfer, .. } => match transfer {
+                Transfer::Upload { local, remote } => Change::Queued {
+                    direction: Direction::Upload,
+                    name: remote.file_name().unwrap_or_default().to_owned(),
+                    local: local.to_string_lossy().into_owned(),
+                    remote,
+                },
+                Transfer::Download { remote, local } => Change::Queued {
+                    direction: Direction::Download,
+                    name: local.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    local: local.to_string_lossy().into_owned(),
+                    remote,
+                },
+            },
+            TransferEvent::Started { offset, total, .. } => Change::Started { offset, total },
+            TransferEvent::Progress { transferred, total, .. } => Change::Progress { transferred, total },
+            TransferEvent::Finished { transferred, .. } => Change::Finished { transferred },
+            TransferEvent::Skipped { .. } => Change::Skipped,
+            TransferEvent::Failed { error, .. } => Change::Failed { error: error.into() },
+            TransferEvent::Cancelled { .. } => Change::Cancelled,
+        };
+        Self { session_id, id, change }
+    }
+}
+
+/// A name from the server has to stay a single file name on this computer.
+/// On Windows, `..\evil` or `C:\evil` would otherwise escape the target folder.
+fn safe_file_name(name: &str) -> Result<&str, CommandError> {
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(name),
+        _ => Err(CommandError::other(format!(
+            "{name:?} cannot be saved under that name on this computer"
+        ))),
+    }
+}
+
+/// `path` if nothing exists there yet, otherwise the first free `name (n).ext`.
+fn free_path(path: PathBuf) -> PathBuf {
+    if !path.exists() {
+        return path;
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let extension = path
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    (1..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){extension}")))
+        .find(|candidate| !candidate.exists())
+        .expect("one of infinitely many names is free")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_names_must_stay_inside_the_target_folder() {
+        assert!(safe_file_name("report.pdf").is_ok());
+        assert!(safe_file_name(".env").is_ok());
+        assert!(safe_file_name("..").is_err());
+        assert!(safe_file_name("").is_err());
+        #[cfg(windows)]
+        {
+            assert!(safe_file_name(r"..\evil.exe").is_err());
+            assert!(safe_file_name(r"C:\evil.exe").is_err());
+        }
+    }
+
+    #[test]
+    fn keeping_both_finds_the_next_free_name() {
+        let dir = std::env::temp_dir().join(format!("transferry-free-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["report.pdf", "report (1).pdf"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+
+        assert_eq!(free_path(dir.join("new.pdf")), dir.join("new.pdf"));
+        assert_eq!(free_path(dir.join("report.pdf")), dir.join("report (2).pdf"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

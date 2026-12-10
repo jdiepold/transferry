@@ -98,6 +98,7 @@ async fn transfer(backend: SftpBackend, transfer: Transfer, resume: bool, label:
             bail!("the transfer stopped unexpectedly");
         };
         match event {
+            TransferEvent::Queued { .. } => {}
             TransferEvent::Started { offset, total, .. }
             | TransferEvent::Progress {
                 transferred: offset,

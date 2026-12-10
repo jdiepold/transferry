@@ -1,8 +1,8 @@
 use serde::Serialize;
 use transferry_core::Error;
 
-/// The error shape the frontend receives from every command.
-#[derive(Debug, Serialize)]
+/// The error shape the frontend receives from every command and failed transfer.
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
     kind: &'static str,

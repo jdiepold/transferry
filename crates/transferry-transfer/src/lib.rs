@@ -11,12 +11,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use transferry_core::{Backend, Error, RemotePath};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TransferId(u64);
 
@@ -39,6 +39,11 @@ pub enum OnConflict {
 
 #[derive(Debug)]
 pub enum TransferEvent {
+    /// Always the first event of a transfer, sent before it can start.
+    Queued {
+        id: TransferId,
+        transfer: Transfer,
+    },
     /// `offset` is where the transfer starts; above zero means it resumed.
     Started {
         id: TransferId,
@@ -70,7 +75,8 @@ pub enum TransferEvent {
 impl TransferEvent {
     pub fn id(&self) -> TransferId {
         match self {
-            Self::Started { id, .. }
+            Self::Queued { id, .. }
+            | Self::Started { id, .. }
             | Self::Progress { id, .. }
             | Self::Finished { id, .. }
             | Self::Skipped { id }
@@ -81,7 +87,7 @@ impl TransferEvent {
 
     /// Whether this is the last event of its transfer.
     pub fn is_final(&self) -> bool {
-        !matches!(self, Self::Started { .. } | Self::Progress { .. })
+        !matches!(self, Self::Queued { .. } | Self::Started { .. } | Self::Progress { .. })
     }
 }
 
@@ -134,6 +140,11 @@ impl Transfers {
     pub fn enqueue(&self, transfer: Transfer, on_conflict: OnConflict) -> TransferId {
         let id = TransferId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
         let mut queue = self.shared.lock();
+        // Sent while holding the lock, so no worker can report `Started` first.
+        self.shared.emit(TransferEvent::Queued {
+            id,
+            transfer: transfer.clone(),
+        });
         queue.waiting.push_back(Job {
             id,
             transfer,
@@ -156,6 +167,19 @@ impl Transfers {
             self.shared.emit(TransferEvent::Cancelled { id });
         } else if let Some(token) = queue.running.get(&id) {
             token.cancel();
+        }
+    }
+
+    /// Cancels every waiting and running transfer, e.g. before disconnecting.
+    pub fn cancel_all(&self) {
+        let mut queue = self.shared.lock();
+        let waiting: Vec<Job> = queue.waiting.drain(..).collect();
+        for token in queue.running.values() {
+            token.cancel();
+        }
+        drop(queue);
+        for job in waiting {
+            self.shared.emit(TransferEvent::Cancelled { id: job.id });
         }
     }
 }

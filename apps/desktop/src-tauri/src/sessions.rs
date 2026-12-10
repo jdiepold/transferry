@@ -1,27 +1,37 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 use tokio::sync::RwLock;
-use transferry_core::{Backend, EntryKind, RemotePath};
+use transferry_core::{Backend, EntryKind, Metadata, RemotePath};
 use transferry_sftp::{Auth, SftpBackend, SftpConfig};
+use transferry_transfer::Transfers;
 
 use crate::error::CommandError;
 
-type SessionId = u32;
+pub type SessionId = u32;
+
+/// Transfers that run at the same time on one connection. Most servers are
+/// happy with a few; more mainly helps with many small files.
+const CONCURRENT_TRANSFERS: usize = 3;
 
 /// Open connections, keyed by an id the frontend holds on to.
 #[derive(Default)]
 pub struct Sessions {
     next_id: AtomicU32,
-    open: RwLock<HashMap<SessionId, Arc<dyn Backend>>>,
+    open: RwLock<HashMap<SessionId, Arc<Session>>>,
+}
+
+pub struct Session {
+    pub backend: Arc<dyn Backend>,
+    pub transfers: Transfers,
 }
 
 impl Sessions {
-    async fn get(&self, id: SessionId) -> Result<Arc<dyn Backend>, CommandError> {
+    pub async fn get(&self, id: SessionId) -> Result<Arc<Session>, CommandError> {
         self.open
             .read()
             .await
@@ -49,17 +59,41 @@ pub struct SessionInfo {
     home: RemotePath,
 }
 
+/// A file or directory as the frontend lists it, local or remote.
 #[derive(Serialize)]
 pub struct DirEntry {
-    name: String,
-    path: RemotePath,
-    kind: EntryKind,
-    size: Option<u64>,
-    modified: Option<u64>,
+    pub name: String,
+    pub path: String,
+    pub kind: EntryKind,
+    pub size: Option<u64>,
+    /// Unix timestamp in seconds.
+    pub modified: Option<u64>,
+    pub permissions: Option<u32>,
+}
+
+impl DirEntry {
+    pub fn new(name: String, path: String, metadata: &Metadata) -> Self {
+        Self {
+            name,
+            path,
+            kind: metadata.kind,
+            size: metadata.size,
+            modified: metadata.modified.and_then(unix_seconds),
+            permissions: metadata.permissions,
+        }
+    }
+}
+
+fn unix_seconds(time: SystemTime) -> Option<u64> {
+    time.duration_since(UNIX_EPOCH).ok().map(|duration| duration.as_secs())
 }
 
 #[tauri::command]
-pub async fn connect(request: ConnectRequest, sessions: State<'_, Sessions>) -> Result<SessionInfo, CommandError> {
+pub async fn connect(
+    request: ConnectRequest,
+    app: AppHandle,
+    sessions: State<'_, Sessions>,
+) -> Result<SessionInfo, CommandError> {
     let known_hosts =
         SftpConfig::default_known_hosts().ok_or_else(|| CommandError::other("could not find the home directory"))?;
     let label = format!("{}@{}", request.username, request.host);
@@ -77,14 +111,21 @@ pub async fn connect(request: ConnectRequest, sessions: State<'_, Sessions>) -> 
     let home = backend.home().await?;
 
     let id = sessions.next_id.fetch_add(1, Ordering::Relaxed);
-    sessions.open.write().await.insert(id, Arc::new(backend));
+    let backend: Arc<dyn Backend> = Arc::new(backend);
+    let (transfers, events) = Transfers::new(backend.clone(), CONCURRENT_TRANSFERS);
+    crate::transfers::forward_events(app, id, events);
+
+    let session = Arc::new(Session { backend, transfers });
+    sessions.open.write().await.insert(id, session);
     Ok(SessionInfo { id, label, home })
 }
 
 #[tauri::command]
 pub async fn disconnect(session_id: SessionId, sessions: State<'_, Sessions>) -> Result<(), CommandError> {
-    if let Some(backend) = sessions.open.write().await.remove(&session_id) {
-        backend.close().await?;
+    let session = sessions.open.write().await.remove(&session_id);
+    if let Some(session) = session {
+        session.transfers.cancel_all();
+        session.backend.close().await?;
     }
     Ok(())
 }
@@ -95,21 +136,11 @@ pub async fn list_directory(
     path: String,
     sessions: State<'_, Sessions>,
 ) -> Result<Vec<DirEntry>, CommandError> {
-    let backend = sessions.get(session_id).await?;
-    let entries = backend.list(&RemotePath::parse(&path)?).await?;
+    let session = sessions.get(session_id).await?;
+    let entries = session.backend.list(&RemotePath::parse(&path)?).await?;
 
     Ok(entries
         .into_iter()
-        .map(|entry| DirEntry {
-            modified: entry
-                .metadata
-                .modified
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|duration| duration.as_secs()),
-            size: entry.metadata.size,
-            kind: entry.metadata.kind,
-            path: entry.path,
-            name: entry.name,
-        })
+        .map(|entry| DirEntry::new(entry.name, entry.path.to_string(), &entry.metadata))
         .collect())
 }

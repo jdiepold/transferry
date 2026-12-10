@@ -1,13 +1,60 @@
 @import "tailwindcss";
 
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   color-scheme: light dark;
   -webkit-font-smoothing: antialiased;
+
+  --app-bg: radial-gradient(120% 90% at 0% 0%, #e0f2fe 0%, #e0e7ff 50%, #ede9fe 100%);
+  --glass-bg: rgb(255 255 255 / 0.62);
+  --glass-border: rgb(255 255 255 / 0.75);
+  --glass-shadow: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 8px 24px rgb(15 23 42 / 0.08);
+  --card-bg: rgb(255 255 255 / 0.82);
+  --card-shadow: 0 1px 0 rgb(255 255 255 / 0.9) inset, 0 24px 60px rgb(30 41 59 / 0.25);
+  --text: #18181b;
+  --muted: #52525b;
+  --faint: #a1a1aa;
+  --line: rgb(15 23 42 / 0.08);
+  --hover: rgb(15 23 42 / 0.05);
+  --accent: #0369a1;
+  --accent-hover: #075985;
+  --accent-soft: rgb(3 105 161 / 0.12);
+  --danger: #b91c1c;
+  --success: #15803d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --app-bg: radial-gradient(120% 90% at 0% 0%, #0c3550 0%, #111827 55%, #1e1b4b 100%);
+    --glass-bg: rgb(30 41 59 / 0.55);
+    --glass-border: rgb(255 255 255 / 0.09);
+    --glass-shadow: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 8px 24px rgb(0 0 0 / 0.3);
+    --card-bg: rgb(30 41 59 / 0.88);
+    --card-shadow: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 60px rgb(0 0 0 / 0.5);
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --faint: #71717a;
+    --line: rgb(255 255 255 / 0.08);
+    --hover: rgb(255 255 255 / 0.06);
+    --accent: #0284c7;
+    --accent-hover: #0369a1;
+    --accent-soft: rgb(56 189 248 / 0.16);
+    --danger: #f87171;
+    --success: #4ade80;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
 }
 
 body {
-  @apply bg-white text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100;
+  margin: 0;
+  overflow: hidden;
+  background: var(--app-bg);
+  color: var(--text);
   /* Feels like a native app instead of a web page. */
   user-select: none;
   cursor: default;
@@ -15,4 +62,33 @@ body {
 
 input {
   user-select: text;
+}
+
+/* Frosted panels on top of the window background. */
+@utility glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+/* Dialogs: more opaque, so text stays readable over the panes. */
+@utility card {
+  background: var(--card-bg);
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--card-shadow);
+}
+
+@utility pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  white-space: nowrap;
 }

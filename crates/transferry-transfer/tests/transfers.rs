@@ -38,8 +38,23 @@ async fn next(events: &mut UnboundedReceiver<TransferEvent>) -> TransferEvent {
         .expect("event channel closed")
 }
 
+/// Like [`next`], but skips `Queued` events.
+async fn next_change(events: &mut UnboundedReceiver<TransferEvent>) -> TransferEvent {
+    loop {
+        match next(events).await {
+            TransferEvent::Queued { .. } => {}
+            event => return event,
+        }
+    }
+}
+
 /// Waits for the final event of `id`, returning it with the `Started` offset if there was one.
 async fn outcome(events: &mut UnboundedReceiver<TransferEvent>, id: TransferId) -> (Option<u64>, TransferEvent) {
+    let queued = next(events).await;
+    assert!(
+        matches!(&queued, TransferEvent::Queued { id: queued_id, .. } if *queued_id == id),
+        "every transfer is announced first, got {queued:?}"
+    );
     let mut offset = None;
     loop {
         let event = next(events).await;
@@ -177,22 +192,18 @@ async fn skips_existing_destinations_when_asked() {
     std::fs::write(dir.join("file.txt"), "local").unwrap();
 
     let (transfers, mut events) = Transfers::new(Arc::new(backend.clone()), 1);
-    let download = transfers.enqueue(
+    let transfers_both_ways = [
         Transfer::Download {
             remote: remote("/file.txt"),
             local: dir.join("file.txt"),
         },
-        OnConflict::Skip,
-    );
-    let upload = transfers.enqueue(
         Transfer::Upload {
             local: dir.join("file.txt"),
             remote: remote("/file.txt"),
         },
-        OnConflict::Skip,
-    );
-
-    for id in [download, upload] {
+    ];
+    for transfer in transfers_both_ways {
+        let id = transfers.enqueue(transfer, OnConflict::Skip);
         let (offset, event) = outcome(&mut events, id).await;
         assert_eq!(offset, None, "a skipped transfer never starts");
         assert!(matches!(event, TransferEvent::Skipped { .. }), "{event:?}");
@@ -225,7 +236,7 @@ async fn a_missing_source_fails_without_touching_the_destination() {
 async fn runs_in_order_within_the_concurrency_limit_and_cancels() {
     let dir = local_dir("queue");
     let backend = MemoryBackend::new();
-    for name in ["a", "b", "c", "d"] {
+    for name in ["a", "b", "c", "d", "e"] {
         backend.put(&format!("/{name}"), "data");
     }
     let (transfers, mut events) = Transfers::new(Arc::new(StalledReads(backend)), 2);
@@ -240,7 +251,7 @@ async fn runs_in_order_within_the_concurrency_limit_and_cancels() {
     };
     let [a, b, c] = [download("a"), download("b"), download("c")];
 
-    let mut started = [next(&mut events).await.id(), next(&mut events).await.id()];
+    let mut started = [next_change(&mut events).await.id(), next_change(&mut events).await.id()];
     started.sort();
     assert_eq!(started, [a, b], "the first two start");
     assert!(
@@ -249,21 +260,24 @@ async fn runs_in_order_within_the_concurrency_limit_and_cancels() {
     );
 
     transfers.cancel(c);
-    assert!(matches!(next(&mut events).await, TransferEvent::Cancelled { id } if id == c));
+    assert!(matches!(next_change(&mut events).await, TransferEvent::Cancelled { id } if id == c));
 
     let d = download("d");
     transfers.cancel(a);
-    assert!(matches!(next(&mut events).await, TransferEvent::Cancelled { id } if id == a));
-    assert!(matches!(next(&mut events).await, TransferEvent::Started { id, .. } if id == d));
+    assert!(matches!(next_change(&mut events).await, TransferEvent::Cancelled { id } if id == a));
+    assert!(matches!(next_change(&mut events).await, TransferEvent::Started { id, .. } if id == d));
 
-    transfers.cancel(b);
-    transfers.cancel(d);
-    let mut cancelled = [next(&mut events).await, next(&mut events).await].map(|event| match event {
-        TransferEvent::Cancelled { id } => id,
-        other => panic!("expected a cancellation, got {other:?}"),
-    });
+    let e = download("e");
+    transfers.cancel_all();
+    let mut cancelled = Vec::new();
+    for _ in 0..3 {
+        match next_change(&mut events).await {
+            TransferEvent::Cancelled { id } => cancelled.push(id),
+            other => panic!("expected a cancellation, got {other:?}"),
+        }
+    }
     cancelled.sort();
-    assert_eq!(cancelled, [b, d]);
+    assert_eq!(cancelled, [b, d, e], "cancel_all stops waiting and running transfers");
 }
 
 /// Delegates to a [`MemoryBackend`], but reads never deliver any data, so
