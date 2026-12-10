@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,8 +35,11 @@ pub enum Auth {
         path: PathBuf,
         passphrase: Option<String>,
     },
-    /// Tries every key the running SSH agent holds, like `ssh` does.
-    Agent,
+    /// Tries every key the SSH agent holds, like `ssh` does: the agent at
+    /// `socket`, or the one `SSH_AUTH_SOCK` names.
+    Agent {
+        socket: Option<PathBuf>,
+    },
 }
 
 impl std::fmt::Debug for Auth {
@@ -44,7 +47,7 @@ impl std::fmt::Debug for Auth {
         match self {
             Self::Password(_) => f.write_str("Password(..)"),
             Self::PrivateKey { path, .. } => f.debug_struct("PrivateKey").field("path", path).finish_non_exhaustive(),
-            Self::Agent => f.write_str("Agent"),
+            Self::Agent { socket } => f.debug_struct("Agent").field("socket", socket).finish(),
         }
     }
 }
@@ -101,7 +104,7 @@ async fn authenticate(handle: &mut client::Handle<HostKeyVerifier>, config: &Sft
                 .await
                 .map_err(connection_error)?
         }
-        Auth::Agent => authenticate_with_agent(handle, &config.username).await?,
+        Auth::Agent { socket } => authenticate_with_agent(handle, &config.username, socket.as_deref()).await?,
     };
 
     match result {
@@ -113,8 +116,12 @@ async fn authenticate(handle: &mut client::Handle<HostKeyVerifier>, config: &Sft
     }
 }
 
-async fn authenticate_with_agent(handle: &mut client::Handle<HostKeyVerifier>, username: &str) -> Result<AuthResult> {
-    let mut agent = agent::connect().await?;
+async fn authenticate_with_agent(
+    handle: &mut client::Handle<HostKeyVerifier>,
+    username: &str,
+    socket: Option<&Path>,
+) -> Result<AuthResult> {
+    let mut agent = agent::connect(socket).await?;
     let identities = agent.request_identities().await.map_err(agent::error)?;
     if identities.is_empty() {
         return Err(Error::Authentication(

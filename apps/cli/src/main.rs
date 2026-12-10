@@ -6,7 +6,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use transferry_core::{Backend, EntryKind, Error, RemotePath};
 use transferry_sftp::{
-    Auth, SftpBackend, SftpConfig, default_ssh_config, expand_home, key_needs_passphrase, read_ssh_config,
+    Auth, SftpBackend, SftpConfig, SshHost, agent_socket, default_ssh_config, expand_home, key_needs_passphrase,
+    ssh_config_for,
 };
 use transferry_transfer::{OnConflict, Transfer, TransferEvent, Transfers};
 use url::Url;
@@ -169,15 +170,11 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
         bail!("unsupported scheme {}://, only sftp:// is available yet", url.scheme());
     }
     let alias = url.host_str().context("the URL needs a host")?;
-    // A `Host` alias of ~/.ssh/config fills in what the URL leaves out, as with `ssh`.
+    // ~/.ssh/config fills in what the URL leaves out, as with `ssh`.
     let ssh_host = match default_ssh_config() {
-        Some(path) => read_ssh_config(&path)
-            .with_context(|| format!("could not read {}", path.display()))?
-            .into_iter()
-            .find(|host| host.alias == alias),
-        None => None,
-    }
-    .unwrap_or_default();
+        Some(path) => ssh_config_for(&path, alias).with_context(|| format!("could not read {}", path.display()))?,
+        None => SshHost::default(),
+    };
     let host = ssh_host.host_name.unwrap_or_else(|| alias.to_owned());
     let username = match (url.username(), ssh_host.user) {
         ("", Some(user)) => user,
@@ -191,7 +188,12 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
         _ => None,
     };
     let auth = match identity {
-        _ if cli.agent => Auth::Agent,
+        _ if cli.agent => Auth::Agent {
+            socket: match &ssh_host.identity_agent {
+                Some(value) => agent_socket(value)?,
+                None => None,
+            },
+        },
         Some(path) => Auth::PrivateKey {
             passphrase: if key_needs_passphrase(&path)? {
                 Some(rpassword::prompt_password(format!(

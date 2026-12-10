@@ -11,4 +11,4 @@ mod ssh_config;
 pub use backend::SftpBackend;
 pub use connect::{Auth, SftpConfig};
 pub use key::key_needs_passphrase;
-pub use ssh_config::{SshHost, default_ssh_config, expand_home, read_ssh_config};
+pub use ssh_config::{SshHost, agent_socket, default_ssh_config, expand_home, read_ssh_config, ssh_config_for};

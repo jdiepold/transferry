@@ -34,6 +34,8 @@ export interface ConnectRequest {
   password?: string;
   /** The private key for `keyFile`. `~/` stands for the home folder. */
   keyFile?: string;
+  /** The agent for `agent`, written like `IdentityAgent`. Leave out to follow `~/.ssh/config`, else `SSH_AUTH_SOCK`. */
+  agentSocket?: string;
   /** Leave out to use the passphrase the keychain holds for `serverId`, if the key is encrypted. */
   passphrase?: string;
   serverId?: string;
@@ -54,6 +56,8 @@ export interface SshConfigHost {
   port: number | null;
   /** As written in the config, e.g. `~/.ssh/id_ed25519`. */
   identityFile: string | null;
+  /** As written in the config, e.g. `~/.bitwarden-ssh-agent.sock`. */
+  identityAgent: string | null;
 }
 
 /** A secret the system keychain can hold for a saved server. */
@@ -70,6 +74,8 @@ export interface SavedServer {
   auth?: AuthMethod;
   /** Kept while another method is picked, so switching back does not lose it. */
   keyFile?: string;
+  /** Like `IdentityAgent`; left out to follow `~/.ssh/config`, else `SSH_AUTH_SOCK`. */
+  agentSocket?: string;
   /** Whether the keychain holds this server's password. */
   passwordSaved?: boolean;
   /** Whether the keychain holds the passphrase of this server's key file. */

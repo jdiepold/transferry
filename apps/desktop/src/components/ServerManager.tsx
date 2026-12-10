@@ -193,6 +193,7 @@ interface Fields {
   username: string;
   auth: AuthMethod;
   keyFile: string;
+  agentSocket: string;
 }
 
 /** A new server filled in the way `ssh <alias>` would connect. */
@@ -205,6 +206,7 @@ function fromSshConfig(host: SshConfigHost): Fields {
     // Without an IdentityFile, ssh offers the agent's keys, so that is the closest match.
     auth: host.identityFile ? "keyFile" : "agent",
     keyFile: host.identityFile ?? "",
+    agentSocket: host.identityAgent ?? "",
   };
 }
 
@@ -240,8 +242,9 @@ function ServerDetails({
         username: server.username,
         auth: server.auth ?? "password",
         keyFile: server.keyFile ?? "",
+        agentSocket: server.agentSocket ?? "",
       }
-    : (template ?? { name: "", host: "", port: 22, username: "", auth: "password", keyFile: "" });
+    : (template ?? { name: "", host: "", port: 22, username: "", auth: "password", keyFile: "", agentSocket: "" });
   const [fields, setFields] = useState<Fields>(initial);
   // The password or the key's passphrase, whichever the picked method needs.
   const [secret, setSecret] = useState("");
@@ -279,6 +282,7 @@ function ServerDetails({
     username: fields.username.trim(),
     auth: fields.auth,
     keyFile: fields.keyFile.trim() || undefined,
+    agentSocket: fields.agentSocket.trim() || undefined,
     passwordSaved: server?.passwordSaved,
     passphraseSaved: server?.passphraseSaved,
   });
@@ -332,6 +336,7 @@ function ServerDetails({
           serverId: saved.id,
           auth: fields.auth,
           ...(usesKey && { keyFile: saved.keyFile, passphrase: secret === "" ? undefined : secret }),
+          ...(usesAgent && { agentSocket: saved.agentSocket }),
           ...(fields.auth === "password" && { password: usesSavedSecret ? undefined : secret }),
           ...confirmed,
         });
@@ -488,9 +493,14 @@ function ServerDetails({
               </div>
             )}
             {usesAgent ? (
-              <p className="text-[12px] text-(--muted)">
-                Tries the keys the running SSH agent holds. Add a key with <code>ssh-add</code>.
-              </p>
+              <Input
+                label="Agent socket"
+                spellCheck={false}
+                placeholder="From ~/.ssh/config, else SSH_AUTH_SOCK"
+                hint="Only needed for an agent in a password manager, e.g. ~/.bitwarden-ssh-agent.sock for Bitwarden."
+                value={fields.agentSocket}
+                onChange={(event) => set("agentSocket", event.target.value)}
+              />
             ) : (
               <Input
                 ref={secretInput}

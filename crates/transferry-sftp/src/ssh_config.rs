@@ -1,10 +1,12 @@
 //! Reads the hosts of an OpenSSH client config (`~/.ssh/config`), so they can
 //! be offered as servers. Only what a connection needs is resolved: `HostName`,
-//! `User`, `Port` and the first `IdentityFile`.
+//! `User`, `Port`, the first `IdentityFile` and `IdentityAgent`.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use transferry_core::{Error, Result};
 
 /// A `Host` alias with the settings `ssh <alias>` would use.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -15,6 +17,31 @@ pub struct SshHost {
     pub port: Option<u16>,
     /// As written in the config, with `~/` for the home folder.
     pub identity_file: Option<String>,
+    /// As written in the config; see [`agent_socket`].
+    pub identity_agent: Option<String>,
+}
+
+/// The socket an `IdentityAgent` value names. `None` stands for the default,
+/// `SSH_AUTH_SOCK`, so agents like Bitwarden's or 1Password's that apps from
+/// the Finder would never see can be named in the config.
+pub fn agent_socket(identity_agent: &str) -> Result<Option<PathBuf>> {
+    if identity_agent == "SSH_AUTH_SOCK" {
+        return Ok(None);
+    }
+    if identity_agent.eq_ignore_ascii_case("none") {
+        return Err(Error::Authentication(
+            "IdentityAgent none turns the SSH agent off for this host".into(),
+        ));
+    }
+    if let Some(name) = identity_agent.strip_prefix('$') {
+        let name = name.trim_start_matches('{').trim_end_matches('}');
+        return std::env::var_os(name)
+            .map(|value| Some(PathBuf::from(value)))
+            .ok_or_else(|| Error::Authentication(format!("IdentityAgent names ${name}, which is not set")));
+    }
+    expand_home(identity_agent)
+        .map(Some)
+        .ok_or_else(|| Error::Authentication("could not find the home directory".into()))
 }
 
 /// Resolves a leading `~/`, as OpenSSH configs and users write key paths.
@@ -34,13 +61,7 @@ pub fn default_ssh_config() -> Option<PathBuf> {
 /// Every alias without wildcards, in the order the config names them. A
 /// missing file has no hosts.
 pub fn read_ssh_config(path: &Path) -> io::Result<Vec<SshHost>> {
-    let ssh_dir = path.parent().unwrap_or(Path::new("."));
-    let mut blocks = vec![Block::default()];
-    match read_into(path, ssh_dir, &mut blocks, 0) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        result => result?,
-    }
-
+    let blocks = parse(path)?;
     let mut aliases: Vec<&str> = Vec::new();
     for block in &blocks {
         for pattern in &block.patterns {
@@ -50,6 +71,22 @@ pub fn read_ssh_config(path: &Path) -> io::Result<Vec<SshHost>> {
         }
     }
     Ok(aliases.into_iter().map(|alias| resolve(&blocks, alias)).collect())
+}
+
+/// What `ssh <name>` would use, for any name, e.g. a saved server's host:
+/// `Host *` and patterns like `*.example.com` apply to it as well.
+pub fn ssh_config_for(path: &Path, name: &str) -> io::Result<SshHost> {
+    Ok(resolve(&parse(path)?, name))
+}
+
+/// The blocks of the config and its includes. A missing file has none but the defaults.
+fn parse(path: &Path) -> io::Result<Vec<Block>> {
+    let ssh_dir = path.parent().unwrap_or(Path::new("."));
+    let mut blocks = vec![Block::default()];
+    match read_into(path, ssh_dir, &mut blocks, 0) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(vec![Block::default()]),
+        result => result.map(|()| blocks),
+    }
 }
 
 /// The options of one `Host` line. The first block holds the options before
@@ -146,6 +183,7 @@ fn resolve(blocks: &[Block], alias: &str) -> SshHost {
                 "identityfile" if host.identity_file.is_none() && !value.eq_ignore_ascii_case("none") => {
                     host.identity_file = Some(value.clone());
                 }
+                "identityagent" if host.identity_agent.is_none() => host.identity_agent = Some(value.clone()),
                 _ => {}
             }
         }
@@ -384,6 +422,42 @@ mod tests {
             .map(|host| (host.alias.as_str(), host.user.as_deref()))
             .collect();
         assert_eq!(summary, [("first", Some("alice")), ("second", Some("everyone"))]);
+    }
+
+    #[test]
+    fn identity_agent_applies_globally_and_per_host() {
+        let config = scratch(
+            "agent",
+            &[(
+                "config",
+                "Host work\n  IdentityAgent ~/work-agent.sock\nHost *\n  IdentityAgent \"~/Library/Group Containers/agent.sock\"\n",
+            )],
+        );
+
+        let work = ssh_config_for(&config, "work").unwrap();
+        assert_eq!(work.identity_agent.as_deref(), Some("~/work-agent.sock"));
+        let other = ssh_config_for(&config, "files.example.com").unwrap();
+        assert_eq!(
+            other.identity_agent.as_deref(),
+            Some("~/Library/Group Containers/agent.sock")
+        );
+        let missing = std::env::temp_dir().join("transferry-ssh-config-does-not-exist");
+        assert_eq!(ssh_config_for(&missing, "web").unwrap(), host("web"));
+    }
+
+    #[test]
+    fn agent_sockets_resolve_like_openssh() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(agent_socket("SSH_AUTH_SOCK").unwrap(), None);
+        assert_eq!(
+            agent_socket("~/.bitwarden-ssh-agent.sock").unwrap(),
+            Some(home.join(".bitwarden-ssh-agent.sock"))
+        );
+        assert_eq!(agent_socket("/tmp/agent").unwrap(), Some(PathBuf::from("/tmp/agent")));
+        assert_eq!(agent_socket("$HOME").unwrap(), Some(home.clone()));
+        assert_eq!(agent_socket("${HOME}").unwrap(), Some(home));
+        assert!(agent_socket("$TRANSFERRY_UNSET_VARIABLE").is_err());
+        assert!(agent_socket("none").is_err());
     }
 
     #[test]

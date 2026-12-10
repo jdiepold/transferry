@@ -77,23 +77,31 @@ impl Fixture {
         }
     }
 
-    /// Runs `transferry` with this fixture's home folder and agent.
-    async fn run(&self, args: &[&str]) -> Output {
+    /// `transferry` with this fixture's home folder and agent.
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_transferry"));
         command
             .args(args)
             .env("HOME", &self.home)
             .env("SSH_AUTH_SOCK", &self.agent_socket)
             .env_remove("TRANSFERRY_PASSWORD");
-        tokio::task::spawn_blocking(move || command.output())
-            .await
-            .unwrap()
-            .unwrap()
+        command
+    }
+
+    async fn run(&self, args: &[&str]) -> Output {
+        output(self.command(args)).await
     }
 
     fn url(&self) -> String {
         format!("sftp://{USER}@127.0.0.1:{}/", self.port)
     }
+}
+
+async fn output(mut command: Command) -> Output {
+    tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 fn ed25519(seed: u8) -> PrivateKey {
@@ -157,6 +165,21 @@ async fn an_ssh_config_alias_supplies_host_port_user_and_key() {
     );
 
     assert_listed(&fixture.run(&["ls", "sftp://testbox/"]).await);
+}
+
+#[tokio::test]
+async fn identity_agent_in_the_config_wins_over_ssh_auth_sock() {
+    let key = ed25519(4);
+    let fixture = Fixture::start("identity-agent", key.public_key().clone(), &[key]).await;
+    write(
+        &fixture.home.join(".ssh/config"),
+        &format!("Host *\n  IdentityAgent {}\n", fixture.agent_socket.display()),
+    );
+
+    // Like an app started from the Finder: SSH_AUTH_SOCK names another agent.
+    let mut command = fixture.command(&["--agent", "ls", &fixture.url()]);
+    command.env("SSH_AUTH_SOCK", "/nonexistent/system-agent.sock");
+    assert_listed(&output(command).await);
 }
 
 fn write(path: &Path, text: &str) {

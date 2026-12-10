@@ -26,6 +26,9 @@ pub struct SavedServer {
     /// The private key, kept while another method is picked so switching back does not lose it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
+    /// The agent for `AuthMethod::Agent`, like `IdentityAgent`; `None` follows `~/.ssh/config`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_socket: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password_saved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -51,6 +54,7 @@ pub struct SshConfigHost {
     user: Option<String>,
     port: Option<u16>,
     identity_file: Option<String>,
+    identity_agent: Option<String>,
 }
 
 /// The hosts of `~/.ssh/config`; none when there is no such file.
@@ -71,6 +75,7 @@ pub async fn list_ssh_config_hosts() -> Result<Vec<SshConfigHost>, CommandError>
             user: host.user,
             port: host.port,
             identity_file: host.identity_file,
+            identity_agent: host.identity_agent,
         })
         .collect())
 }
@@ -164,6 +169,7 @@ mod tests {
                 AuthMethod::Password
             },
             key_file: (id == "c").then(|| "~/.ssh/id_ed25519".into()),
+            agent_socket: None,
             password_saved: id == "a",
             passphrase_saved: id == "c",
         }

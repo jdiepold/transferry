@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
 use transferry_core::{Backend, EntryKind, Metadata, RemotePath};
-use transferry_sftp::{Auth, SftpBackend, SftpConfig, expand_home, key_needs_passphrase};
+use transferry_sftp::{
+    Auth, SftpBackend, SftpConfig, agent_socket, default_ssh_config, expand_home, key_needs_passphrase, ssh_config_for,
+};
 use transferry_transfer::Transfers;
 
 use crate::activity::{Event, Level, took};
@@ -59,6 +61,9 @@ pub struct ConnectRequest {
     password: Option<String>,
     /// The private key for `AuthMethod::KeyFile`. `~/` stands for the home folder.
     key_file: Option<String>,
+    /// The agent for `AuthMethod::Agent`, written like `IdentityAgent`. `None` takes the one
+    /// `~/.ssh/config` names for the host, else `SSH_AUTH_SOCK`.
+    agent_socket: Option<String>,
     /// `None` to use the passphrase the keychain holds for `server_id`, if the key is encrypted.
     passphrase: Option<String>,
     server_id: Option<String>,
@@ -135,7 +140,15 @@ pub async fn connect(
                 };
                 Auth::PrivateKey { path, passphrase }
             }
-            AuthMethod::Agent => Auth::Agent,
+            AuthMethod::Agent => {
+                let identity_agent = match request.agent_socket.filter(|socket| !socket.trim().is_empty()) {
+                    Some(socket) => Some(socket),
+                    None => configured_identity_agent(&request.host).await?,
+                };
+                Auth::Agent {
+                    socket: identity_agent.as_deref().map(agent_socket).transpose()?.flatten(),
+                }
+            }
             AuthMethod::Password => Auth::Password(match request.password {
                 Some(password) => password,
                 None => saved_secret(&app, request.server_id, Secret::Password)
@@ -206,6 +219,22 @@ async fn saved_passphrase(
         CommandError::passphrase_required(format!("Enter the passphrase of {} to connect.", key_file.display()))
     })?;
     Ok(Some(passphrase))
+}
+
+/// The `IdentityAgent` that `~/.ssh/config` sets for `host`, e.g. under `Host *`. Apps started from
+/// the Finder only see the system agent in `SSH_AUTH_SOCK`, so this is how a password manager's
+/// agent is found.
+async fn configured_identity_agent(host: &str) -> Result<Option<String>, CommandError> {
+    let Some(path) = default_ssh_config() else {
+        return Ok(None);
+    };
+    let host = host.to_owned();
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        ssh_config_for(&path, &host).map_err(|error| CommandError::other(format!("{}: {error}", path.display())))
+    })
+    .await
+    .map_err(|error| CommandError::other(error.to_string()))??;
+    Ok(resolved.identity_agent)
 }
 
 /// A connection without a saved server has nothing stored, which is `None` as well.
