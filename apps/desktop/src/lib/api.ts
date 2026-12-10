@@ -81,6 +81,22 @@ export type TransferUpdate = { sessionId: number; id: number } & (
   | { type: "cancelled" }
 );
 
+export type ActivityLevel = "info" | "success" | "warning" | "error";
+
+/** One line of the activity log: connections, listings, transfers and errors. */
+export interface ActivityEntry {
+  id: number;
+  /** Unix timestamp in milliseconds. */
+  time: number;
+  level: ActivityLevel;
+  /** Like `user@example.com`. */
+  connection?: string;
+  message: string;
+  detail?: string;
+  /** Bytes moved, for finished transfers. */
+  bytes?: number;
+}
+
 export const api = {
   connect: (request: ConnectRequest) => invoke<Session>("connect", { request }),
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
@@ -98,4 +114,10 @@ export const api = {
   cancelTransfer: (sessionId: number, id: number) => invoke<void>("cancel_transfer", { sessionId, id }),
   onTransfer: (handler: (update: TransferUpdate) => void): Promise<UnlistenFn> =>
     listen<TransferUpdate>("transfer", (event) => handler(event.payload)),
+
+  /** The entries the backend still keeps, oldest first. */
+  activityLog: () => invoke<ActivityEntry[]>("activity_log"),
+  clearActivityLog: () => invoke<void>("clear_activity_log"),
+  onActivity: (handler: (entry: ActivityEntry) => void): Promise<UnlistenFn> =>
+    listen<ActivityEntry>("activity", (event) => handler(event.payload)),
 };

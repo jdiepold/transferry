@@ -22,6 +22,15 @@ impl CommandError {
             trusted_at: None,
         }
     }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// An unknown or changed host key: the user still has to decide, so it is not a failure yet.
+    pub fn awaits_confirmation(&self) -> bool {
+        matches!(self.kind, "unknown_host_key" | "host_key_changed")
+    }
 }
 
 impl From<Error> for CommandError {
