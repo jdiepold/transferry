@@ -20,8 +20,23 @@ pub struct SavedServer {
     pub host: String,
     pub port: u16,
     pub username: String,
+    #[serde(default)]
+    pub auth: AuthMethod,
+    /// The private key, kept while another method is picked so switching back does not lose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password_saved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passphrase_saved: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMethod {
+    #[default]
+    Password,
+    KeyFile,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,7 +122,14 @@ mod tests {
             host: "example.com".into(),
             port: 22,
             username: "alice".into(),
+            auth: if id == "c" {
+                AuthMethod::KeyFile
+            } else {
+                AuthMethod::Password
+            },
+            key_file: (id == "c").then(|| "~/.ssh/id_ed25519".into()),
             password_saved: id == "a",
+            passphrase_saved: id == "c",
         }
     }
 

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
 use transferry_core::{Backend, EntryKind, Metadata, RemotePath};
-use transferry_sftp::{Auth, SftpBackend, SftpConfig};
+use transferry_sftp::{Auth, SftpBackend, SftpConfig, key_needs_passphrase};
 use transferry_transfer::Transfers;
 
 use crate::activity::{Event, Level, took};
@@ -53,6 +54,10 @@ pub struct ConnectRequest {
     username: String,
     /// `None` to use the password the keychain holds for `server_id`.
     password: Option<String>,
+    /// Signs in with this private key instead of a password. `~/` stands for the home folder.
+    key_file: Option<String>,
+    /// `None` to use the passphrase the keychain holds for `server_id`, if the key is encrypted.
+    passphrase: Option<String>,
     server_id: Option<String>,
     trusted_fingerprint: Option<String>,
     replace_fingerprint: Option<String>,
@@ -114,15 +119,27 @@ pub async fn connect(
         .record(&app);
     let started = Instant::now();
     let connected = async {
-        let password = match request.password {
-            Some(password) => password,
-            None => saved_password(&app, request.server_id).await?,
+        let auth = match request.key_file {
+            Some(key_file) => {
+                let path = expand_home(&key_file)?;
+                let passphrase = match request.passphrase {
+                    Some(passphrase) => Some(passphrase),
+                    None => saved_passphrase(&app, request.server_id, &path).await?,
+                };
+                Auth::PrivateKey { path, passphrase }
+            }
+            None => Auth::Password(match request.password {
+                Some(password) => password,
+                None => saved_secret(&app, request.server_id, Secret::Password)
+                    .await?
+                    .ok_or_else(|| CommandError::password_required("Enter the password to connect."))?,
+            }),
         };
         let backend = SftpBackend::connect(SftpConfig {
             host: request.host,
             port: request.port,
             username: request.username,
-            auth: Auth::Password(password),
+            auth,
             known_hosts,
             trusted_fingerprint: request.trusted_fingerprint,
             replace_fingerprint: request.replace_fingerprint,
@@ -168,15 +185,43 @@ pub async fn connect(
     Ok(SessionInfo { id, label, home })
 }
 
-async fn saved_password(app: &AppHandle, server_id: Option<String>) -> Result<String, CommandError> {
-    let server_id = server_id.ok_or_else(|| CommandError::password_required("Enter a password to connect."))?;
+/// `None` when the key needs no passphrase; reads the keychain only for an encrypted key.
+async fn saved_passphrase(
+    app: &AppHandle,
+    server_id: Option<String>,
+    key_file: &Path,
+) -> Result<Option<String>, CommandError> {
+    if !key_needs_passphrase(key_file)? {
+        return Ok(None);
+    }
+    let passphrase = saved_secret(app, server_id, Secret::Passphrase).await?.ok_or_else(|| {
+        CommandError::passphrase_required(format!("Enter the passphrase of {} to connect.", key_file.display()))
+    })?;
+    Ok(Some(passphrase))
+}
+
+/// A connection without a saved server has nothing stored, which is `None` as well.
+async fn saved_secret(
+    app: &AppHandle,
+    server_id: Option<String>,
+    secret: Secret,
+) -> Result<Option<String>, CommandError> {
+    let Some(server_id) = server_id else {
+        return Ok(None);
+    };
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || app.state::<Secrets>().get(&server_id, Secret::Password))
+    tauri::async_runtime::spawn_blocking(move || app.state::<Secrets>().get(&server_id, secret))
         .await
-        .map_err(|error| CommandError::other(error.to_string()))??
-        .ok_or_else(|| {
-            CommandError::password_required("The keychain holds no password for this server. Enter it to connect.")
-        })
+        .map_err(|error| CommandError::other(error.to_string()))?
+}
+
+/// Key paths are typed or copied from OpenSSH configs, where `~/` is the home folder.
+fn expand_home(path: &str) -> Result<PathBuf, CommandError> {
+    let Some(rest) = path.strip_prefix("~/").or_else(|| (path == "~").then_some("")) else {
+        return Ok(PathBuf::from(path));
+    };
+    let home = std::env::home_dir().ok_or_else(|| CommandError::other("could not find the home directory"))?;
+    Ok(home.join(rest))
 }
 
 #[tauri::command]
@@ -235,4 +280,18 @@ pub async fn list_directory(
         .into_iter()
         .map(|entry| DirEntry::new(entry.name, entry.path.to_string(), &entry.metadata))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expands_the_home_folder_only_at_the_start() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(expand_home("~/.ssh/id_ed25519").unwrap(), home.join(".ssh/id_ed25519"));
+        assert_eq!(expand_home("~").unwrap(), home.join(""));
+        assert_eq!(expand_home("/keys/~/id").unwrap(), PathBuf::from("/keys/~/id"));
+        assert_eq!(expand_home("~bob/id").unwrap(), PathBuf::from("~bob/id"));
+    }
 }

@@ -1,5 +1,8 @@
-import { type FormEvent, useState } from "react";
+import { homeDir, join } from "@tauri-apps/api/path";
+import { open as pickFile } from "@tauri-apps/plugin-dialog";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
+  type AuthMethod,
   api,
   type CommandError,
   type Connection,
@@ -147,6 +150,8 @@ interface Fields {
   host: string;
   port: number;
   username: string;
+  auth: AuthMethod;
+  keyFile: string;
 }
 
 function ServerDetails({
@@ -170,31 +175,42 @@ function ServerDetails({
   onOpen: (sessionId: number) => void;
   onDisconnect: (sessionId: number) => void;
 }) {
-  const [fields, setFields] = useState<Fields>(
-    server
-      ? { name: server.name, host: server.host, port: server.port, username: server.username }
-      : { name: "", host: "", port: 22, username: "" },
-  );
-  const [password, setPassword] = useState("");
+  const initial: Fields = server
+    ? {
+        name: server.name,
+        host: server.host,
+        port: server.port,
+        username: server.username,
+        auth: server.auth ?? "password",
+        keyFile: server.keyFile ?? "",
+      }
+    : { name: "", host: "", port: 22, username: "", auth: "password", keyFile: "" };
+  const [fields, setFields] = useState<Fields>(initial);
+  // The password or the key's passphrase, whichever the picked method needs.
+  const [secret, setSecret] = useState("");
   const [addToSaved, setAddToSaved] = useState(true);
-  const passwordSaved = server?.passwordSaved ?? false;
-  // Opt-in: a password only goes to the keychain when the user asks for it.
-  const [savePassword, setSavePassword] = useState(passwordSaved);
+  const usesKey = fields.auth === "keyFile";
+  const secretKind = usesKey ? "passphrase" : "password";
+  const isSaved = (auth: AuthMethod) => (auth === "keyFile" ? server?.passphraseSaved : server?.passwordSaved) ?? false;
+  const secretSaved = isSaved(fields.auth);
+  // Opt-in: a secret only goes to the keychain when the user asks for it.
+  const [saveSecret, setSaveSecret] = useState(isSaved(initial.auth));
   const [error, setError] = useState<CommandError | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const secretInput = useRef<HTMLInputElement>(null);
 
   const isNew = server === null;
-  const usesSavedPassword = passwordSaved && savePassword && password === "";
-  const passwordChange = savePassword && password !== "" ? "store" : !savePassword && passwordSaved ? "forget" : null;
+  const usesSavedSecret = secretSaved && saveSecret && secret === "";
+  const secretChange = saveSecret && secret !== "" ? "store" : !saveSecret && secretSaved ? "forget" : null;
   const fieldsChanged =
-    server !== null &&
-    (fields.name !== server.name ||
-      fields.host !== server.host ||
-      fields.port !== server.port ||
-      fields.username !== server.username);
-  const dirty = fieldsChanged || (server !== null && passwordChange !== null);
-  const complete = fields.host.trim() !== "" && fields.username.trim() !== "" && fields.port > 0;
+    server !== null && (Object.keys(initial) as (keyof Fields)[]).some((key) => fields[key] !== initial[key]);
+  const dirty = fieldsChanged || (server !== null && secretChange !== null);
+  const complete =
+    fields.host.trim() !== "" &&
+    fields.username.trim() !== "" &&
+    fields.port > 0 &&
+    (!usesKey || fields.keyFile.trim() !== "");
   const title = fields.name.trim() || fields.host.trim();
   const toSaved = (id: string): SavedServer => ({
     id,
@@ -202,20 +218,35 @@ function ServerDetails({
     host: fields.host.trim(),
     port: fields.port,
     username: fields.username.trim(),
-    passwordSaved,
+    auth: fields.auth,
+    keyFile: fields.keyFile.trim() || undefined,
+    passwordSaved: server?.passwordSaved,
+    passphraseSaved: server?.passphraseSaved,
   });
 
-  /** Brings the keychain in line with the checkbox, and returns the server with the flag that now holds. */
-  async function applyPasswordChange(saved: SavedServer): Promise<SavedServer> {
-    if (passwordChange === "store") {
-      await api.savePassword(saved.id, password);
-      return { ...saved, passwordSaved: true };
+  // A missing or wrong passphrase is answered by typing it, so put the cursor there.
+  useEffect(() => {
+    if (error?.kind === "passphrase_required" || error?.kind === "password_required") secretInput.current?.focus();
+  }, [error]);
+
+  /** Brings the keychain in line with the checkbox, and returns the server with the flags that now hold. */
+  async function applySecretChange(saved: SavedServer): Promise<SavedServer> {
+    if (secretChange === "store") {
+      await api.saveSecret(saved.id, secretKind, secret);
+      return { ...saved, [usesKey ? "passphraseSaved" : "passwordSaved"]: true };
     }
-    if (passwordChange === "forget") {
+    if (secretChange === "forget") {
+      // Removes every secret of the server, so neither flag holds any longer.
       await api.forgetSecrets(saved.id);
-      return { ...saved, passwordSaved: false };
+      return { ...saved, passwordSaved: false, passphraseSaved: false };
     }
     return saved;
+  }
+
+  async function chooseKeyFile() {
+    const ssh = await join(await homeDir(), ".ssh").catch(() => undefined);
+    const path = await pickFile({ title: "Choose a private key", defaultPath: ssh });
+    if (typeof path === "string") set("keyFile", path);
   }
 
   async function run(task: () => Promise<void>) {
@@ -240,14 +271,17 @@ function ServerDetails({
           port: saved.port,
           username: saved.username,
           serverId: saved.id,
-          password: usesSavedPassword ? undefined : password,
+          ...(usesKey
+            ? { keyFile: saved.keyFile, passphrase: secret === "" ? undefined : secret }
+            : { password: usesSavedSecret ? undefined : secret }),
           ...confirmed,
         });
       } catch (caught) {
-        if (usesSavedPassword && isCommandError(caught) && caught.kind === "authentication") {
+        const rejected = usesKey ? "passphrase_required" : "authentication";
+        if (usesSavedSecret && isCommandError(caught) && caught.kind === rejected) {
           throw {
             ...caught,
-            message: `The password saved in your ${keychain} was not accepted. Enter the current one.`,
+            message: `The ${secretKind} saved in your ${keychain} was not accepted. Enter the current one.`,
           };
         }
         throw caught;
@@ -256,7 +290,7 @@ function ServerDetails({
       if (isNew ? addToSaved : dirty) {
         let next = saved;
         try {
-          next = await applyPasswordChange(saved);
+          next = await applySecretChange(saved);
         } catch {
           // The connection works either way; the activity log says why the keychain refused.
         }
@@ -267,7 +301,7 @@ function ServerDetails({
 
   const save = () =>
     run(async () => {
-      const saved = await applyPasswordChange(toSaved(server?.id ?? crypto.randomUUID()));
+      const saved = await applySecretChange(toSaved(server?.id ?? crypto.randomUUID()));
       await onSave(saved);
       if (isNew) onCreated(saved.id);
     });
@@ -278,94 +312,158 @@ function ServerDetails({
     else void connect();
   }
 
-  const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setFields({ ...fields, [key]: value });
+  const set = <K extends keyof Fields>(key: K, value: Fields[K]) =>
+    setFields((current) => ({ ...current, [key]: value }));
+  function setAuth(auth: AuthMethod) {
+    set("auth", auth);
+    setSecret("");
+    setSaveSecret(isSaved(auth));
+    setError(null);
+  }
   const host = fields.port === 22 ? fields.host : `${fields.host}:${fields.port}`;
   const asksAboutHostKey = error?.kind === "unknown_host_key" || error?.kind === "host_key_changed";
   const shownError = (asksAboutHostKey ? null : error?.message) ?? storageError;
 
   return (
-    <form onSubmit={submit} aria-labelledby="server-title" className="flex min-w-0 flex-1 flex-col gap-3 p-6">
-      <div className="mb-1">
-        <h2 id="server-title" className="truncate text-[17px] font-semibold">
-          {isNew ? "New server" : title || "Unnamed server"}
-        </h2>
-        <p className="text-[13px] text-(--muted)">
-          {connection ? "Connected." : isNew ? "Connect to an SFTP server." : "SFTP server."}
-        </p>
-      </div>
+    <form onSubmit={submit} aria-labelledby="server-title" className="flex min-w-0 flex-1 flex-col">
+      {/* Only the fields scroll, so Connect stays in reach on a small window. */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-6 pb-3">
+        <div className="mb-1">
+          <h2 id="server-title" className="truncate text-[17px] font-semibold">
+            {isNew ? "New server" : title || "Unnamed server"}
+          </h2>
+          <p className="text-[13px] text-(--muted)">
+            {connection ? "Connected." : isNew ? "Connect to an SFTP server." : "SFTP server."}
+          </p>
+        </div>
 
-      <Input
-        label="Name"
-        placeholder={fields.host || "Optional"}
-        value={fields.name}
-        onChange={(event) => set("name", event.target.value)}
-      />
-      <div className="flex gap-2">
         <Input
-          label="Host"
-          className="flex-1"
-          required
-          autoFocus={isNew}
-          placeholder="example.com"
-          value={fields.host}
-          onChange={(event) => set("host", event.target.value)}
+          label="Name"
+          placeholder={fields.host || "Optional"}
+          value={fields.name}
+          onChange={(event) => set("name", event.target.value)}
         />
+        <div className="flex gap-2">
+          <Input
+            label="Host"
+            className="flex-1"
+            required
+            autoFocus={isNew}
+            placeholder="example.com"
+            value={fields.host}
+            onChange={(event) => set("host", event.target.value)}
+          />
+          <Input
+            label="Port"
+            className="w-[80px]"
+            type="number"
+            min={1}
+            max={65535}
+            required
+            value={String(fields.port)}
+            onChange={(event) => set("port", Number(event.target.value))}
+          />
+        </div>
         <Input
-          label="Port"
-          className="w-[80px]"
-          type="number"
-          min={1}
-          max={65535}
+          label="Username"
           required
-          value={String(fields.port)}
-          onChange={(event) => set("port", Number(event.target.value))}
+          autoComplete="username"
+          value={fields.username}
+          onChange={(event) => set("username", event.target.value)}
         />
+        {!connection && (
+          <>
+            <fieldset className="flex flex-col gap-1">
+              <legend className="mb-1 text-xs text-(--muted)">Sign in with</legend>
+              <div className="flex w-fit rounded-lg bg-(--hover) p-0.5 text-[13px]">
+                {(
+                  [
+                    ["password", "Password"],
+                    ["keyFile", "Key file"],
+                  ] as const
+                ).map(([method, label]) => (
+                  <label
+                    key={method}
+                    className={`cursor-default rounded-md px-3 py-0.5 has-focus-visible:ring-2 has-focus-visible:ring-(--accent)/30 ${
+                      fields.auth === method ? "bg-white shadow-sm dark:bg-white/15" : ""
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="auth"
+                      value={method}
+                      checked={fields.auth === method}
+                      onChange={() => setAuth(method)}
+                      className="sr-only"
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            {usesKey && (
+              <div className="flex items-end gap-2">
+                <Input
+                  label="Key file"
+                  className="flex-1"
+                  required
+                  spellCheck={false}
+                  placeholder="~/.ssh/id_ed25519"
+                  value={fields.keyFile}
+                  onChange={(event) => set("keyFile", event.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={() => void chooseKeyFile()}
+                  className="pill h-[30px] bg-(--hover) hover:bg-(--line)"
+                >
+                  Choose…
+                </button>
+              </div>
+            )}
+            <Input
+              ref={secretInput}
+              label={usesKey ? "Passphrase" : "Password"}
+              type="password"
+              autoComplete={usesKey ? "off" : "current-password"}
+              autoFocus={!isNew && !usesKey && !secretSaved}
+              placeholder={
+                secretSaved && saveSecret ? `Saved in ${keychain}` : usesKey ? "Only if the key has one" : undefined
+              }
+              hint={
+                secretSaved && saveSecret
+                  ? `Leave empty to use the saved ${secretKind}, or type a new one to replace it.`
+                  : undefined
+              }
+              value={secret}
+              onChange={(event) => setSecret(event.target.value)}
+            />
+          </>
+        )}
+        {isNew && (
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" checked={addToSaved} onChange={(event) => setAddToSaved(event.target.checked)} />
+            Add to saved servers
+          </label>
+        )}
+        {!connection && (!isNew || addToSaved) && (
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" checked={saveSecret} onChange={(event) => setSaveSecret(event.target.checked)} />
+            Save {secretKind} in {keychain}
+          </label>
+        )}
       </div>
-      <Input
-        label="Username"
-        required
-        autoComplete="username"
-        value={fields.username}
-        onChange={(event) => set("username", event.target.value)}
-      />
-      {!connection && (
-        <Input
-          label="Password"
-          type="password"
-          autoComplete="current-password"
-          autoFocus={!isNew && !passwordSaved}
-          placeholder={passwordSaved && savePassword ? `Saved in ${keychain}` : undefined}
-          hint={
-            passwordSaved && savePassword
-              ? "Leave empty to use the saved password, or type a new one to replace it."
-              : undefined
-          }
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-        />
-      )}
-      {isNew && (
-        <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={addToSaved} onChange={(event) => setAddToSaved(event.target.checked)} />
-          Add to saved servers
-        </label>
-      )}
-      {!connection && (!isNew || addToSaved) && (
-        <label className="flex items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={savePassword} onChange={(event) => setSavePassword(event.target.checked)} />
-          Save password in {keychain}
-        </label>
-      )}
 
       {shownError && (
-        <p role="alert" className="rounded-[10px] bg-red-500/10 p-3 text-[13px] wrap-anywhere text-(--danger)">
+        <p
+          role="alert"
+          className="mx-6 mt-3 rounded-[10px] bg-red-500/10 p-3 text-[13px] wrap-anywhere text-(--danger)"
+        >
           {shownError}
         </p>
       )}
 
-      <div className="flex-1" />
-
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 px-6 pt-3 pb-6">
         {server &&
           (confirmingRemove ? (
             <>
@@ -455,7 +553,7 @@ function Input({
   hint,
   className,
   ...props
-}: { label: string; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+}: { label: string; hint?: string; ref?: React.Ref<HTMLInputElement> } & React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label className={`flex flex-col gap-1 text-xs text-(--muted) ${className ?? ""}`}>
       {label}
