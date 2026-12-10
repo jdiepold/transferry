@@ -15,10 +15,18 @@ interface Props {
   showPermissions?: boolean;
   dropHint?: string;
   highlighted: boolean;
+  /** The folder row that rows dragged within this pane would be moved into. */
+  dropFolder?: string | null;
   onDragOut: (entries: DirEntry[], x: number, y: number) => void;
+  /** Right-click on a row, or on the empty area with `entry` null. */
+  onContextMenu: (entry: DirEntry | null, x: number, y: number) => void;
+  onCommand: (command: PaneCommand) => void;
 }
 
+export type PaneCommand = "rename" | "delete" | "newFolder";
+
 const DRAG_THRESHOLD = 5;
+const isMac = navigator.userAgent.includes("Mac");
 
 export function FilePane({
   pane,
@@ -30,7 +38,10 @@ export function FilePane({
   showPermissions = false,
   dropHint,
   highlighted,
+  dropFolder = null,
   onDragOut,
+  onContextMenu,
+  onCommand,
 }: Props) {
   const anchor = useRef<string | null>(null);
   const { listing, error, loading } = directory;
@@ -63,7 +74,8 @@ export function FilePane({
   }
 
   function onRowPointerDown(event: PointerEvent, entry: DirEntry) {
-    if (event.button !== 0) return;
+    // Control-click opens the context menu on macOS instead of selecting.
+    if (event.button !== 0 || (isMac && event.ctrlKey)) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey) {
       select(entry, event);
       return;
@@ -100,6 +112,18 @@ export function FilePane({
       onSelectionChange(new Set(visible.map((entry) => entry.path)));
     } else if (event.key === "Enter" && selected.length === 1) {
       open(selected[0]);
+    } else if (event.key === "F2" && selected.length === 1) {
+      event.preventDefault();
+      onCommand("rename");
+    } else if (
+      selected.length > 0 &&
+      (event.key === "Delete" || (event.key === "Backspace" && (event.metaKey || event.ctrlKey)))
+    ) {
+      event.preventDefault();
+      onCommand("delete");
+    } else if (event.key.toLowerCase() === "n" && event.shiftKey && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      onCommand("newFolder");
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const last = selected.at(event.key === "ArrowDown" ? -1 : 0);
@@ -133,6 +157,12 @@ export function FilePane({
         tabIndex={0}
         onKeyDown={onKeyDown}
         onPointerDown={(event) => event.target === event.currentTarget && onSelectionChange(new Set())}
+        onContextMenu={(event) => {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          onSelectionChange(new Set());
+          onContextMenu(null, event.clientX, event.clientY);
+        }}
         className={`min-h-0 flex-1 overflow-y-auto px-1.5 py-1 outline-none ${loading ? "opacity-60" : ""}`}
       >
         {error ? (
@@ -144,18 +174,26 @@ export function FilePane({
         ) : (
           visible.map((entry) => {
             const selected = selection.has(entry.path);
+            const dropTarget = entry.kind === "directory" && entry.path === dropFolder;
             return (
               <div
                 key={entry.path}
                 role="option"
                 aria-selected={selected}
                 tabIndex={-1}
+                data-folder={entry.kind === "directory" ? entry.path : undefined}
                 onPointerDown={(event) => onRowPointerDown(event, entry)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  // Like Finder: right-clicking outside the selection acts on that row alone.
+                  if (!selected) select(entry, { metaKey: false, ctrlKey: false, shiftKey: false });
+                  onContextMenu(entry, event.clientX, event.clientY);
+                }}
                 onDoubleClick={() => open(entry)}
                 onKeyDown={(event) => event.key === " " && select(entry, event)}
                 className={`grid h-[30px] items-center gap-3 rounded-lg px-3 text-[13px] ${
                   selected ? "bg-(--accent) text-white" : "hover:bg-(--hover)"
-                }`}
+                } ${dropTarget ? "ring-2 ring-(--accent) ring-inset" : ""}`}
                 style={{ gridTemplateColumns: columns }}
               >
                 <span className="flex min-w-0 items-center gap-2">

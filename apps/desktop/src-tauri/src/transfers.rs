@@ -226,7 +226,7 @@ impl TransferUpdate {
 
 /// A name from the server has to stay a single file name on this computer.
 /// On Windows, `..\evil` or `C:\evil` would otherwise escape the target folder.
-fn safe_file_name(name: &str) -> Result<&str, CommandError> {
+pub fn safe_file_name(name: &str) -> Result<&str, CommandError> {
     let mut components = Path::new(name).components();
     match (components.next(), components.next()) {
         (Some(Component::Normal(_)), None) => Ok(name),

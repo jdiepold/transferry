@@ -2,11 +2,13 @@ import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { type Directory, useDirectory } from "../hooks/useDirectory";
 import { type PaneId, useFileDrop, usePaneDrag } from "../hooks/useDragAndDrop";
+import { type PaneOperations, useFileOperations } from "../hooks/useFileOperations";
 import { useTransfers } from "../hooks/useTransfers";
 import { api, type Crumb, type DirEntry, errorMessage, type Session } from "../lib/api";
 import { localName, localParent, plural, remoteCrumbs, remoteParent } from "../lib/format";
 import { ConflictDialog, type PendingConflict } from "./ConflictDialog";
-import { FilePane } from "./FilePane";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { FilePane, type PaneCommand } from "./FilePane";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -14,6 +16,7 @@ import {
   DownloadIcon,
   ForwardIcon,
   LocalPaneIcon,
+  NewFolderIcon,
   SearchIcon,
   ServerIcon,
   UploadIcon,
@@ -27,6 +30,7 @@ const isMac = navigator.userAgent.includes("Mac");
  */
 const TRAFFIC_LIGHT_CLEARANCE = 48;
 const thisComputer = isMac ? "This Mac" : navigator.userAgent.includes("Windows") ? "This PC" : "This computer";
+const shortcuts = isMac ? { delete: "⌘⌫", newFolder: "⇧⌘N" } : { delete: "Del", newFolder: "Ctrl+Shift+N" };
 
 interface Props {
   session: Session;
@@ -39,6 +43,7 @@ export function Workspace({ session, onDisconnect }: Props) {
   const [filter, setFilter] = useState("");
   const [conflict, setConflict] = useState<PendingConflict | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ pane: PaneId; onEntry: boolean; x: number; y: number } | null>(null);
 
   const loadRemote = useCallback(
     async (path?: string) => {
@@ -111,10 +116,81 @@ export function Workspace({ session, onDisconnect }: Props) {
   const selectedRemote = (remote.listing?.entries ?? []).filter((entry) => remoteSelection.has(entry.path));
   const selectedLocal = (local.listing?.entries ?? []).filter((entry) => localSelection.has(entry.path));
 
+  const panes: Record<PaneId, PaneOperations> = {
+    remote: {
+      directory: remote,
+      selected: selectedRemote,
+      select: (paths) => setRemoteSelection(new Set(paths)),
+      trash: false,
+      createDirectory: (directory, name) => api.createRemoteDirectory(session.id, directory, name),
+      createFile: (directory, name) => api.createRemoteFile(session.id, directory, name),
+      rename: (path, name) => api.renameRemote(session.id, path, name),
+      move: (paths, directory) => api.moveRemote(session.id, paths, directory),
+      remove: (paths) => api.deleteRemote(session.id, paths),
+    },
+    local: {
+      directory: local,
+      selected: selectedLocal,
+      select: (paths) => setLocalSelection(new Set(paths)),
+      trash: true,
+      createDirectory: api.createLocalDirectory,
+      createFile: api.createLocalFile,
+      rename: api.renameLocal,
+      move: api.moveLocal,
+      remove: api.trashLocal,
+    },
+  };
+  const files = useFileOperations(panes, setNotice);
+
+  function runCommand(pane: PaneId, command: PaneCommand) {
+    if (command === "rename") files.rename(pane);
+    else if (command === "delete") files.remove(pane);
+    else files.newFolder(pane);
+  }
+
+  function menuItems(pane: PaneId, onEntry: boolean): MenuItem[] {
+    const { directory, selected } = panes[pane];
+    const create: MenuItem[] = [
+      { label: "New Folder…", shortcut: shortcuts.newFolder, onSelect: () => files.newFolder(pane) },
+      { label: "New File…", onSelect: () => files.newFile(pane) },
+    ];
+    if (!onEntry || selected.length === 0) {
+      return [...create, "separator", { label: "Refresh", onSelect: directory.reload }];
+    }
+    const single = selected.length === 1 ? selected[0] : null;
+    const items: MenuItem[] = [];
+    if (single?.kind === "directory") items.push({ label: "Open", onSelect: () => directory.open(single.path) });
+    if (pane === "remote") {
+      items.push({
+        label: showLocal ? "Download Here" : "Download",
+        onSelect: () => void download(selected, showLocal),
+      });
+    } else {
+      items.push({ label: "Upload", onSelect: () => void upload(selected.map((entry) => entry.path)) });
+    }
+    items.push(
+      "separator",
+      { label: "Rename…", shortcut: "F2", disabled: !single, onSelect: () => files.rename(pane) },
+      {
+        label: pane === "local" ? "Move to Trash" : "Delete…",
+        shortcut: shortcuts.delete,
+        danger: pane === "remote",
+        onSelect: () => files.remove(pane),
+      },
+      "separator",
+      ...create,
+    );
+    return items;
+  }
+
   const fileDropOver = useFileDrop((paths, pane) => {
     if (pane === "remote" || (pane === null && !showLocal)) void upload(paths);
   });
-  const paneDrag = usePaneDrag((entries, from, to) => {
+  const paneDrag = usePaneDrag((entries, from, to, folder) => {
+    if (from === to) {
+      if (folder) files.move(from, entries, folder);
+      return;
+    }
     if (from === "local" && to === "remote") void upload(entries.map((entry) => entry.path));
     if (from === "remote" && to === "local") void download(entries, true);
   });
@@ -122,6 +198,10 @@ export function Workspace({ session, onDisconnect }: Props) {
     fileDropOver === pane ||
     (pane === "remote" && fileDropOver === "window" && !showLocal) ||
     (paneDrag.drag !== null && paneDrag.drag.source !== pane && paneDrag.drag.over === pane);
+  const dropFolder = (pane: PaneId) =>
+    paneDrag.drag?.source === pane && paneDrag.drag.over === pane ? paneDrag.drag.folder : null;
+  const openMenu = (pane: PaneId) => (entry: DirEntry | null, x: number, y: number) =>
+    setMenu({ pane, onEntry: entry !== null, x, y });
 
   useEffect(() => {
     const toggle = (event: KeyboardEvent) => {
@@ -179,7 +259,10 @@ export function Workspace({ session, onDisconnect }: Props) {
                   selection={localSelection}
                   onSelectionChange={setLocalSelection}
                   highlighted={isTarget("local")}
+                  dropFolder={dropFolder("local")}
                   onDragOut={(entries, x, y) => paneDrag.start("local", entries, x, y)}
+                  onContextMenu={openMenu("local")}
+                  onCommand={(command) => runCommand("local", command)}
                 />
               </div>
               <div className="flex w-11 shrink-0 flex-col items-center justify-center gap-2.5">
@@ -228,6 +311,15 @@ export function Workspace({ session, onDisconnect }: Props) {
               >
                 <LocalPaneIcon size={17} />
               </ToolbarButton>
+              <button
+                type="button"
+                aria-label="New folder"
+                title={`New folder (${shortcuts.newFolder})`}
+                onClick={() => files.newFolder("remote")}
+                className="pill glass w-8 justify-center p-0"
+              >
+                <NewFolderIcon size={17} />
+              </button>
               <button type="button" onClick={() => void chooseFilesToUpload()} className="pill glass">
                 <UploadIcon />
                 Upload
@@ -253,11 +345,19 @@ export function Workspace({ session, onDisconnect }: Props) {
               showPermissions={!showLocal}
               dropHint={remotePath && `Drop files here to upload them to ${remotePath}`}
               highlighted={isTarget("remote")}
+              dropFolder={dropFolder("remote")}
               onDragOut={(entries, x, y) => paneDrag.start("remote", entries, x, y)}
+              onContextMenu={openMenu("remote")}
+              onCommand={(command) => runCommand("remote", command)}
             />
           </div>
         </div>
 
+        {files.busy && (
+          <div role="status" className="glass rounded-2xl px-4 py-2.5 text-[13px] text-(--muted)">
+            {files.busy}
+          </div>
+        )}
         {notice && (
           <div role="alert" className="glass flex items-center gap-3 rounded-2xl px-4 py-2.5 text-[13px]">
             <span className="flex-1 wrap-anywhere text-(--danger)">{notice}</span>
@@ -287,6 +387,10 @@ export function Workspace({ session, onDisconnect }: Props) {
         </div>
       )}
       {conflict && <ConflictDialog conflict={conflict} />}
+      {files.dialogs}
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.pane, menu.onEntry)} onClose={() => setMenu(null)} />
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 mod error;
+mod files;
 mod local;
 mod sessions;
 mod transfers;
@@ -16,6 +17,16 @@ pub fn run() {
             sessions::disconnect,
             sessions::list_directory,
             local::list_local_directory,
+            files::create_remote_directory,
+            files::create_remote_file,
+            files::rename_remote,
+            files::move_remote,
+            files::delete_remote,
+            files::create_local_directory,
+            files::create_local_file,
+            files::rename_local,
+            files::move_local,
+            files::trash_local,
             transfers::upload,
             transfers::download,
             transfers::resume_transfer,

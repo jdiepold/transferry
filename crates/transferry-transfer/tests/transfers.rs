@@ -306,6 +306,10 @@ impl Backend for StalledReads {
         self.0.stat(path).await
     }
 
+    async fn symlink_metadata(&self, path: &RemotePath) -> Result<Metadata> {
+        self.0.symlink_metadata(path).await
+    }
+
     async fn open_read(&self, _: &RemotePath, _: u64) -> Result<BoxReader> {
         Ok(Box::pin(Stalled))
     }

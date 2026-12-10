@@ -1,3 +1,6 @@
+use std::io;
+use std::path::Path;
+
 use serde::Serialize;
 use transferry_core::Error;
 
@@ -15,9 +18,24 @@ pub struct CommandError {
 
 impl CommandError {
     pub fn other(message: impl Into<String>) -> Self {
+        Self::new("other", message.into())
+    }
+
+    /// A failed operation on a local file, with the kinds the frontend tells apart.
+    pub fn local(path: &Path, error: &io::Error) -> Self {
+        let kind = match error.kind() {
+            io::ErrorKind::NotFound => "not_found",
+            io::ErrorKind::PermissionDenied => "permission_denied",
+            io::ErrorKind::AlreadyExists => "already_exists",
+            _ => "other",
+        };
+        Self::new(kind, format!("{}: {error}", path.display()))
+    }
+
+    fn new(kind: &'static str, message: String) -> Self {
         Self {
-            kind: "other",
-            message: message.into(),
+            kind,
+            message,
             fingerprint: None,
             trusted_at: None,
         }
@@ -36,6 +54,7 @@ impl From<Error> for CommandError {
             Error::HostKey(_) => ("host_key", None, None),
             Error::Authentication(_) => ("authentication", None, None),
             Error::NotFound(_) => ("not_found", None, None),
+            Error::AlreadyExists(_) => ("already_exists", None, None),
             Error::PermissionDenied(_) => ("permission_denied", None, None),
             Error::Connection(_) => ("connection", None, None),
             _ => ("other", None, None),

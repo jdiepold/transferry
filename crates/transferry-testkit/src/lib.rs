@@ -31,6 +31,24 @@ pub async fn run_conformance(backend: &dyn Backend, scratch: &RemotePath) {
     let metadata = backend.stat(&file).await.expect("stat file");
     assert_eq!(metadata.kind, EntryKind::File);
     assert_eq!(metadata.size, Some(16));
+    let metadata = backend.symlink_metadata(&file).await.expect("symlink_metadata");
+    assert_eq!(metadata.kind, EntryKind::File);
+
+    assert_already_exists(
+        backend.create_dir(&root).await,
+        &root,
+        "create_dir on an existing directory",
+    );
+    assert_already_exists(
+        backend.open_write(&file, WriteMode::CreateNew).await.map(drop),
+        &file,
+        "CreateNew on an existing file",
+    );
+    assert_eq!(
+        read(backend, &file, 0).await,
+        b"hello transferry",
+        "CreateNew leaves the file alone"
+    );
 
     let entries = backend.list(&root).await.expect("list");
     assert_eq!(entries.len(), 1, "list returns exactly the new file: {entries:?}");
@@ -51,6 +69,20 @@ pub async fn run_conformance(backend: &dyn Backend, scratch: &RemotePath) {
         assert_eq!(read(backend, &file, 0).await, b"short and more", "append");
     }
 
+    let empty = root.join("empty.txt").unwrap();
+    write(backend, &empty, WriteMode::CreateNew, b"").await;
+    assert_eq!(backend.stat(&empty).await.expect("stat new file").size, Some(0));
+    assert_already_exists(
+        backend.rename(&file, &empty).await,
+        &empty,
+        "rename onto an existing file",
+    );
+    assert!(
+        !read(backend, &file, 0).await.is_empty(),
+        "a refused rename keeps the source"
+    );
+    backend.remove_file(&empty).await.expect("remove new file");
+
     let renamed = root.join("renamed.txt").unwrap();
     backend.rename(&file, &renamed).await.expect("rename");
     assert_not_found(backend, &file).await;
@@ -68,7 +100,21 @@ pub async fn run_conformance(backend: &dyn Backend, scratch: &RemotePath) {
 
     assert_not_found(backend, &root.join("missing.txt").unwrap()).await;
 
-    backend.remove_file(&renamed).await.expect("remove_file");
+    let tree = root.join("tree").unwrap();
+    let deeper = tree.join("sub").unwrap().join("deeper").unwrap();
+    backend.create_dir(&tree).await.expect("create tree");
+    backend
+        .create_dir(&deeper.parent().unwrap())
+        .await
+        .expect("create tree/sub");
+    backend.create_dir(&deeper).await.expect("create tree/sub/deeper");
+    write(backend, &tree.join("a.txt").unwrap(), WriteMode::Overwrite, b"a").await;
+    write(backend, &deeper.join("b.txt").unwrap(), WriteMode::Overwrite, b"b").await;
+    backend.remove_all(&tree).await.expect("remove_all on a directory tree");
+    assert_not_found(backend, &tree).await;
+
+    backend.remove_all(&renamed).await.expect("remove_all on a file");
+    assert_not_found(backend, &renamed).await;
     backend.remove_dir(&child).await.expect("remove nested dir");
     backend.remove_dir(&root).await.expect("remove_dir");
     assert_not_found(backend, &root).await;
@@ -85,6 +131,13 @@ async fn read(backend: &dyn Backend, path: &RemotePath, offset: u64) -> Vec<u8> 
     let mut data = Vec::new();
     reader.read_to_end(&mut data).await.expect("read");
     data
+}
+
+fn assert_already_exists(result: transferry_core::Result<()>, path: &RemotePath, check: &str) {
+    match result {
+        Err(Error::AlreadyExists(existing)) => assert_eq!(&existing, path, "{check}"),
+        other => panic!("{check}: expected AlreadyExists for {path}, got {other:?}"),
+    }
 }
 
 async fn assert_not_found(backend: &dyn Backend, path: &RemotePath) {
