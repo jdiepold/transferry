@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { type Connection, errorMessage, type SavedServer } from "../lib/api";
 import { ContextMenu } from "./ContextMenu";
 import { ArrowRightIcon, PlusIcon, PowerIcon, ServerIcon, SidebarIcon } from "./Icons";
@@ -217,7 +218,8 @@ function RemoveServerDialog({
     }
   }
 
-  return (
+  // In the body, like the context menu: inside the frosted sidebar it would only cover the sidebar.
+  return createPortal(
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/20 p-6">
       <div
         role="alertdialog"
@@ -260,6 +262,7 @@ function RemoveServerDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

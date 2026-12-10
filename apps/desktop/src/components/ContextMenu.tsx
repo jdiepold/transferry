@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export type MenuItem =
   | { label: string; shortcut?: string; danger?: boolean; disabled?: boolean; onSelect: () => void }
@@ -61,7 +62,9 @@ export function ContextMenu({ x, y, items, onClose, anchor }: Props) {
     buttons[(index + step + buttons.length) % buttons.length]?.focus();
   }
 
-  return (
+  // In the body, because a frosted panel (backdrop-filter) would otherwise become the menu's frame: the menu would
+  // be placed relative to the panel and covered by its neighbours.
+  return createPortal(
     <div
       ref={ref}
       role="menu"
@@ -94,6 +97,7 @@ export function ContextMenu({ x, y, items, onClose, anchor }: Props) {
           </button>
         ),
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
