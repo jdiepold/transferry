@@ -21,6 +21,11 @@ import {
 import { TransferList } from "./TransferList";
 
 const isMac = navigator.userAgent.includes("Mac");
+/**
+ * Room for the window buttons, which `trafficLightPosition` in tauri.conf.json
+ * places inside the sidebar, centered on the toolbar row.
+ */
+const TRAFFIC_LIGHT_CLEARANCE = 48;
 const thisComputer = isMac ? "This Mac" : navigator.userAgent.includes("Windows") ? "This PC" : "This computer";
 
 interface Props {
@@ -139,7 +144,7 @@ export function Workspace({ session, onDisconnect }: Props) {
       <aside
         data-tauri-drag-region
         className="glass flex w-[224px] shrink-0 flex-col rounded-2xl px-2.5 pb-3.5"
-        style={{ paddingTop: isMac ? 40 : 14 }}
+        style={{ paddingTop: isMac ? TRAFFIC_LIGHT_CLEARANCE : 14 }}
       >
         <h2 className="mx-2 mb-1.5 text-[11px] font-semibold tracking-wider text-(--muted) uppercase">Connections</h2>
         <nav aria-label="Open connections">
