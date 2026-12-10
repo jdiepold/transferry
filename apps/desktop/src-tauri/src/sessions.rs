@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -8,12 +8,15 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
 use transferry_core::{Backend, EntryKind, Metadata, RemotePath};
-use transferry_sftp::{Auth, SftpBackend, SftpConfig, key_needs_passphrase};
+use transferry_sftp::{
+    Auth, SftpBackend, SftpConfig, agent_socket, default_ssh_config, expand_home, key_needs_passphrase, ssh_config_for,
+};
 use transferry_transfer::Transfers;
 
 use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
 use crate::secrets::{Secret, Secrets};
+use crate::servers::AuthMethod;
 
 pub type SessionId = u32;
 
@@ -52,10 +55,15 @@ pub struct ConnectRequest {
     host: String,
     port: u16,
     username: String,
+    #[serde(default)]
+    auth: AuthMethod,
     /// `None` to use the password the keychain holds for `server_id`.
     password: Option<String>,
-    /// Signs in with this private key instead of a password. `~/` stands for the home folder.
+    /// The private key for `AuthMethod::KeyFile`. `~/` stands for the home folder.
     key_file: Option<String>,
+    /// The agent for `AuthMethod::Agent`, written like `IdentityAgent`. `None` takes the one
+    /// `~/.ssh/config` names for the host, else `SSH_AUTH_SOCK`.
+    agent_socket: Option<String>,
     /// `None` to use the passphrase the keychain holds for `server_id`, if the key is encrypted.
     passphrase: Option<String>,
     server_id: Option<String>,
@@ -119,16 +127,29 @@ pub async fn connect(
         .record(&app);
     let started = Instant::now();
     let connected = async {
-        let auth = match request.key_file {
-            Some(key_file) => {
-                let path = expand_home(&key_file)?;
+        let auth = match request.auth {
+            AuthMethod::KeyFile => {
+                let key_file = request
+                    .key_file
+                    .ok_or_else(|| CommandError::other("Choose a key file to connect."))?;
+                let path =
+                    expand_home(&key_file).ok_or_else(|| CommandError::other("could not find the home directory"))?;
                 let passphrase = match request.passphrase {
                     Some(passphrase) => Some(passphrase),
                     None => saved_passphrase(&app, request.server_id, &path).await?,
                 };
                 Auth::PrivateKey { path, passphrase }
             }
-            None => Auth::Password(match request.password {
+            AuthMethod::Agent => {
+                let identity_agent = match request.agent_socket.filter(|socket| !socket.trim().is_empty()) {
+                    Some(socket) => Some(socket),
+                    None => configured_identity_agent(&request.host).await?,
+                };
+                Auth::Agent {
+                    socket: identity_agent.as_deref().map(agent_socket).transpose()?.flatten(),
+                }
+            }
+            AuthMethod::Password => Auth::Password(match request.password {
                 Some(password) => password,
                 None => saved_secret(&app, request.server_id, Secret::Password)
                     .await?
@@ -200,6 +221,22 @@ async fn saved_passphrase(
     Ok(Some(passphrase))
 }
 
+/// The `IdentityAgent` that `~/.ssh/config` sets for `host`, e.g. under `Host *`. Apps started from
+/// the Finder only see the system agent in `SSH_AUTH_SOCK`, so this is how a password manager's
+/// agent is found.
+async fn configured_identity_agent(host: &str) -> Result<Option<String>, CommandError> {
+    let Some(path) = default_ssh_config() else {
+        return Ok(None);
+    };
+    let host = host.to_owned();
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        ssh_config_for(&path, &host).map_err(|error| CommandError::other(format!("{}: {error}", path.display())))
+    })
+    .await
+    .map_err(|error| CommandError::other(error.to_string()))??;
+    Ok(resolved.identity_agent)
+}
+
 /// A connection without a saved server has nothing stored, which is `None` as well.
 async fn saved_secret(
     app: &AppHandle,
@@ -213,15 +250,6 @@ async fn saved_secret(
     tauri::async_runtime::spawn_blocking(move || app.state::<Secrets>().get(&server_id, secret))
         .await
         .map_err(|error| CommandError::other(error.to_string()))?
-}
-
-/// Key paths are typed or copied from OpenSSH configs, where `~/` is the home folder.
-fn expand_home(path: &str) -> Result<PathBuf, CommandError> {
-    let Some(rest) = path.strip_prefix("~/").or_else(|| (path == "~").then_some("")) else {
-        return Ok(PathBuf::from(path));
-    };
-    let home = std::env::home_dir().ok_or_else(|| CommandError::other("could not find the home directory"))?;
-    Ok(home.join(rest))
 }
 
 #[tauri::command]
@@ -280,18 +308,4 @@ pub async fn list_directory(
         .into_iter()
         .map(|entry| DirEntry::new(entry.name, entry.path.to_string(), &entry.metadata))
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expands_the_home_folder_only_at_the_start() {
-        let home = std::env::home_dir().unwrap();
-        assert_eq!(expand_home("~/.ssh/id_ed25519").unwrap(), home.join(".ssh/id_ed25519"));
-        assert_eq!(expand_home("~").unwrap(), home.join(""));
-        assert_eq!(expand_home("/keys/~/id").unwrap(), PathBuf::from("/keys/~/id"));
-        assert_eq!(expand_home("~bob/id").unwrap(), PathBuf::from("~bob/id"));
-    }
 }

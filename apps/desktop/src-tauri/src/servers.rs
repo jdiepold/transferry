@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
+use transferry_sftp::{default_ssh_config, read_ssh_config};
 
 use crate::error::CommandError;
 
@@ -25,6 +26,9 @@ pub struct SavedServer {
     /// The private key, kept while another method is picked so switching back does not lose it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
+    /// The agent for `AuthMethod::Agent`, like `IdentityAgent`; `None` follows `~/.ssh/config`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_socket: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password_saved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -37,6 +41,43 @@ pub enum AuthMethod {
     #[default]
     Password,
     KeyFile,
+    /// The keys of the running SSH agent.
+    Agent,
+}
+
+/// A `Host` of `~/.ssh/config`, offered in the server manager as a server to add.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHost {
+    alias: String,
+    host_name: Option<String>,
+    user: Option<String>,
+    port: Option<u16>,
+    identity_file: Option<String>,
+    identity_agent: Option<String>,
+}
+
+/// The hosts of `~/.ssh/config`; none when there is no such file.
+#[tauri::command]
+pub async fn list_ssh_config_hosts() -> Result<Vec<SshConfigHost>, CommandError> {
+    let Some(path) = default_ssh_config() else {
+        return Ok(Vec::new());
+    };
+    let hosts =
+        tauri::async_runtime::spawn_blocking(move || read_ssh_config(&path).map_err(|error| file_error(&path, error)))
+            .await
+            .map_err(|error| CommandError::other(error.to_string()))??;
+    Ok(hosts
+        .into_iter()
+        .map(|host| SshConfigHost {
+            alias: host.alias,
+            host_name: host.host_name,
+            user: host.user,
+            port: host.port,
+            identity_file: host.identity_file,
+            identity_agent: host.identity_agent,
+        })
+        .collect())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +169,7 @@ mod tests {
                 AuthMethod::Password
             },
             key_file: (id == "c").then(|| "~/.ssh/id_ed25519".into()),
+            agent_socket: None,
             password_saved: id == "a",
             passphrase_saved: id == "c",
         }

@@ -23,5 +23,12 @@ rpassword.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 url.workspace = true
 
+[dev-dependencies]
+futures = "0.3"
+rand = "0.10"
+russh.workspace = true
+russh-sftp.workspace = true
+tokio = { workspace = true, features = ["fs", "net"] }
+
 [lints]
 workspace = true

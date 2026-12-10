@@ -26,6 +26,7 @@ pub fn run() {
             local::list_local_directory,
             servers::list_servers,
             servers::save_servers,
+            servers::list_ssh_config_hosts,
             secrets::save_secret,
             secrets::forget_secrets,
             files::create_remote_directory,
