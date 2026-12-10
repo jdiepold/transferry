@@ -1,6 +1,7 @@
-import { type KeyboardEvent, type PointerEvent, useRef } from "react";
+import { type KeyboardEvent, type PointerEvent, useMemo, useRef } from "react";
 import type { Directory } from "../hooks/useDirectory";
 import type { PaneId } from "../hooks/useDragAndDrop";
+import { useVirtualRows } from "../hooks/useVirtualRows";
 import type { DirEntry } from "../lib/api";
 import { formatDate, formatPermissions, formatSize } from "../lib/format";
 import { FileIcon, FolderIcon } from "./Icons";
@@ -27,6 +28,9 @@ export type PaneCommand = "rename" | "delete" | "newFolder";
 
 const DRAG_THRESHOLD = 5;
 const isMac = navigator.userAgent.includes("Mac");
+const ROW_HEIGHT = 30;
+/** The list's top padding (`py-1`), above the first row. */
+const LIST_INSET = 4;
 
 export function FilePane({
   pane,
@@ -44,9 +48,14 @@ export function FilePane({
   onCommand,
 }: Props) {
   const anchor = useRef<string | null>(null);
+  const list = useRef<HTMLDivElement>(null);
   const { listing, error, loading } = directory;
   const needle = filter.trim().toLowerCase();
-  const visible = (listing?.entries ?? []).filter((entry) => entry.name.toLowerCase().includes(needle));
+  const visible = useMemo(
+    () => (listing?.entries ?? []).filter((entry) => entry.name.toLowerCase().includes(needle)),
+    [listing, needle],
+  );
+  const rows = useVirtualRows(list, visible.length, ROW_HEIGHT, LIST_INSET);
   const columns = showPermissions ? "minmax(0,1fr) 88px 150px 104px" : "minmax(0,1fr) 80px 136px";
 
   function select(entry: DirEntry, event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) {
@@ -76,6 +85,7 @@ export function FilePane({
   function onRowPointerDown(event: PointerEvent, entry: DirEntry) {
     // Control-click opens the context menu on macOS instead of selecting.
     if (event.button !== 0 || (isMac && event.ctrlKey)) return;
+    list.current?.focus();
     if (event.metaKey || event.ctrlKey || event.shiftKey) {
       select(entry, event);
       return;
@@ -105,7 +115,12 @@ export function FilePane({
 
   function onKeyDown(event: KeyboardEvent) {
     const selected = visible.filter((entry) => selection.has(entry.path));
-    if (event.key === "Escape") {
+    if (event.key === " " && anchor.current) {
+      // Rows never hold focus, so Space toggles the last clicked row.
+      event.preventDefault();
+      const entry = visible.find((candidate) => candidate.path === anchor.current);
+      if (entry) select(entry, { metaKey: true, ctrlKey: false, shiftKey: false });
+    } else if (event.key === "Escape") {
       onSelectionChange(new Set());
     } else if (event.key === "a" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
@@ -128,8 +143,11 @@ export function FilePane({
       event.preventDefault();
       const last = selected.at(event.key === "ArrowDown" ? -1 : 0);
       const index = last ? visible.indexOf(last) + (event.key === "ArrowDown" ? 1 : -1) : 0;
-      const next = visible[Math.min(Math.max(index, 0), visible.length - 1)];
-      if (next) select(next, { metaKey: false, ctrlKey: false, shiftKey: false });
+      const clamped = Math.min(Math.max(index, 0), visible.length - 1);
+      const next = visible[clamped];
+      if (!next) return;
+      select(next, { metaKey: false, ctrlKey: false, shiftKey: false });
+      rows.reveal(clamped);
     }
   }
 
@@ -151,6 +169,7 @@ export function FilePane({
       </div>
 
       <div
+        ref={list}
         role="listbox"
         aria-label={`Files in ${label}`}
         aria-multiselectable
@@ -158,8 +177,10 @@ export function FilePane({
         onKeyDown={onKeyDown}
         onPointerDown={(event) => event.target === event.currentTarget && onSelectionChange(new Set())}
         onContextMenu={(event) => {
-          if (event.target !== event.currentTarget) return;
+          // Rows handle their own menu; this is the empty area, spacers included.
+          if (event.target instanceof Element && event.target.closest("[role=option]")) return;
           event.preventDefault();
+          list.current?.focus();
           onSelectionChange(new Set());
           onContextMenu(null, event.clientX, event.clientY);
         }}
@@ -172,48 +193,56 @@ export function FilePane({
             {needle ? "No files match the filter." : "This folder is empty."}
           </p>
         ) : (
-          visible.map((entry) => {
-            const selected = selection.has(entry.path);
-            const dropTarget = entry.kind === "directory" && entry.path === dropFolder;
-            return (
-              <div
-                key={entry.path}
-                role="option"
-                aria-selected={selected}
-                tabIndex={-1}
-                data-folder={entry.kind === "directory" ? entry.path : undefined}
-                onPointerDown={(event) => onRowPointerDown(event, entry)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  // Like Finder: right-clicking outside the selection acts on that row alone.
-                  if (!selected) select(entry, { metaKey: false, ctrlKey: false, shiftKey: false });
-                  onContextMenu(entry, event.clientX, event.clientY);
-                }}
-                onDoubleClick={() => open(entry)}
-                onKeyDown={(event) => event.key === " " && select(entry, event)}
-                className={`grid h-[30px] items-center gap-3 rounded-lg px-3 text-[13px] ${
-                  selected ? "bg-(--accent) text-white" : "hover:bg-(--hover)"
-                } ${dropTarget ? "ring-2 ring-(--accent) ring-inset" : ""}`}
-                style={{ gridTemplateColumns: columns }}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  {entry.kind === "directory" ? <FolderIcon size={17} /> : <FileIcon size={17} />}
-                  <span className="truncate">{entry.name}</span>
-                </span>
-                <span className={`text-right tabular-nums ${selected ? "" : "text-(--muted)"}`}>
-                  {entry.kind === "file" && entry.size !== null ? formatSize(entry.size) : "—"}
-                </span>
-                <span className={`truncate ${selected ? "" : "text-(--muted)"}`}>
-                  {entry.modified ? formatDate(entry.modified) : ""}
-                </span>
-                {showPermissions && (
-                  <span className={`font-mono text-xs ${selected ? "" : "text-(--muted)"}`}>
-                    {formatPermissions(entry.permissions, entry.kind)}
+          <>
+            <div role="presentation" style={{ height: rows.before }} />
+            {visible.slice(rows.first, rows.last).map((entry, offset) => {
+              const selected = selection.has(entry.path);
+              const dropTarget = entry.kind === "directory" && entry.path === dropFolder;
+              return (
+                <div
+                  key={entry.path}
+                  role="option"
+                  aria-selected={selected}
+                  aria-posinset={rows.first + offset + 1}
+                  aria-setsize={visible.length}
+                  tabIndex={-1}
+                  // Keep focus on the list: a focused row would take it along when it scrolls out of view and unmounts.
+                  onMouseDown={(event) => event.preventDefault()}
+                  data-folder={entry.kind === "directory" ? entry.path : undefined}
+                  onPointerDown={(event) => onRowPointerDown(event, entry)}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    list.current?.focus();
+                    // Like Finder: right-clicking outside the selection acts on that row alone.
+                    if (!selected) select(entry, { metaKey: false, ctrlKey: false, shiftKey: false });
+                    onContextMenu(entry, event.clientX, event.clientY);
+                  }}
+                  onDoubleClick={() => open(entry)}
+                  className={`grid h-[30px] shrink-0 items-center gap-3 rounded-lg px-3 text-[13px] ${
+                    selected ? "bg-(--accent) text-white" : "hover:bg-(--hover)"
+                  } ${dropTarget ? "ring-2 ring-(--accent) ring-inset" : ""}`}
+                  style={{ gridTemplateColumns: columns }}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    {entry.kind === "directory" ? <FolderIcon size={17} /> : <FileIcon size={17} />}
+                    <span className="truncate">{entry.name}</span>
                   </span>
-                )}
-              </div>
-            );
-          })
+                  <span className={`text-right tabular-nums ${selected ? "" : "text-(--muted)"}`}>
+                    {entry.kind === "file" && entry.size !== null ? formatSize(entry.size) : "—"}
+                  </span>
+                  <span className={`truncate ${selected ? "" : "text-(--muted)"}`}>
+                    {entry.modified ? formatDate(entry.modified) : ""}
+                  </span>
+                  {showPermissions && (
+                    <span className={`font-mono text-xs ${selected ? "" : "text-(--muted)"}`}>
+                      {formatPermissions(entry.permissions, entry.kind)}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+            <div role="presentation" style={{ height: rows.after }} />
+          </>
         )}
       </div>
 
