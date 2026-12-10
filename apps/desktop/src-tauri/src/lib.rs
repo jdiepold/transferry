@@ -2,6 +2,7 @@ mod activity;
 mod error;
 mod files;
 mod local;
+mod servers;
 mod sessions;
 mod transfers;
 
@@ -20,6 +21,8 @@ pub fn run() {
             sessions::disconnect,
             sessions::list_directory,
             local::list_local_directory,
+            servers::list_servers,
+            servers::save_servers,
             files::create_remote_directory,
             files::create_remote_file,
             files::rename_remote,

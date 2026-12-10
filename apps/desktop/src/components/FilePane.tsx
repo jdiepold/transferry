@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, useMemo, useRef } from "react";
+import { type CSSProperties, type KeyboardEvent, type PointerEvent, useMemo, useRef } from "react";
 import type { Directory } from "../hooks/useDirectory";
 import type { PaneId } from "../hooks/useDragAndDrop";
 import { useVirtualRows } from "../hooks/useVirtualRows";
@@ -56,7 +56,13 @@ export function FilePane({
     [listing, needle],
   );
   const rows = useVirtualRows(list, visible.length, ROW_HEIGHT, LIST_INSET);
-  const columns = showPermissions ? "minmax(0,1fr) 88px 150px 104px" : "minmax(0,1fr) 80px 136px";
+  // Narrow panes, e.g. a resized local pane, show only name and size.
+  const columns = {
+    "--wide-columns": showPermissions ? "minmax(0,1fr) 88px 150px 104px" : "minmax(0,1fr) 80px 136px",
+    "--narrow-columns": "minmax(0,1fr) 72px",
+  } as CSSProperties;
+  const gridColumns = "grid-cols-(--narrow-columns) @min-[360px]:grid-cols-(--wide-columns)";
+  const wideOnly = "hidden @min-[360px]:block";
 
   function select(entry: DirEntry, event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) {
     const toggle = event.metaKey || event.ctrlKey;
@@ -154,18 +160,18 @@ export function FilePane({
   return (
     <div
       data-pane={pane}
-      className={`glass flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl transition-shadow ${
+      className={`glass @container flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl transition-shadow ${
         highlighted ? "ring-2 ring-(--accent)" : ""
       }`}
     >
       <div
-        className="grid gap-3 border-b border-(--line) px-[18px] py-2.5 text-[11px] font-semibold text-(--muted)"
-        style={{ gridTemplateColumns: columns }}
+        className={`grid gap-3 border-b border-(--line) px-[18px] py-2.5 text-[11px] font-semibold text-(--muted) ${gridColumns}`}
+        style={columns}
       >
         <span>Name</span>
         <span className="text-right">Size</span>
-        <span>Modified</span>
-        {showPermissions && <span>Permissions</span>}
+        <span className={wideOnly}>Modified</span>
+        {showPermissions && <span className={wideOnly}>Permissions</span>}
       </div>
 
       <div
@@ -218,10 +224,10 @@ export function FilePane({
                     onContextMenu(entry, event.clientX, event.clientY);
                   }}
                   onDoubleClick={() => open(entry)}
-                  className={`grid h-[30px] shrink-0 items-center gap-3 rounded-lg px-3 text-[13px] ${
+                  className={`grid h-[30px] shrink-0 items-center gap-3 rounded-lg px-3 text-[13px] ${gridColumns} ${
                     selected ? "bg-(--accent) text-white" : "hover:bg-(--hover)"
                   } ${dropTarget ? "ring-2 ring-(--accent) ring-inset" : ""}`}
-                  style={{ gridTemplateColumns: columns }}
+                  style={columns}
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     {entry.kind === "directory" ? <FolderIcon size={17} /> : <FileIcon size={17} />}
@@ -230,11 +236,11 @@ export function FilePane({
                   <span className={`text-right tabular-nums ${selected ? "" : "text-(--muted)"}`}>
                     {entry.kind === "file" && entry.size !== null ? formatSize(entry.size) : "—"}
                   </span>
-                  <span className={`truncate ${selected ? "" : "text-(--muted)"}`}>
+                  <span className={`truncate ${wideOnly} ${selected ? "" : "text-(--muted)"}`}>
                     {entry.modified ? formatDate(entry.modified) : ""}
                   </span>
                   {showPermissions && (
-                    <span className={`font-mono text-xs ${selected ? "" : "text-(--muted)"}`}>
+                    <span className={`font-mono text-xs ${wideOnly} ${selected ? "" : "text-(--muted)"}`}>
                       {formatPermissions(entry.permissions, entry.kind)}
                     </span>
                   )}

@@ -1,0 +1,414 @@
+import { type FormEvent, useState } from "react";
+import {
+  api,
+  type CommandError,
+  type Connection,
+  type ConnectRequest,
+  isCommandError,
+  type SavedServer,
+} from "../lib/api";
+import { ChangedHostKeyPrompt, UnknownHostPrompt } from "./HostKeyPrompts";
+import { ArrowLeftIcon, PlusIcon, ServerIcon } from "./Icons";
+
+export const NEW_SERVER = "new";
+
+interface Props {
+  servers: SavedServer[];
+  storageError: string | null;
+  connections: Connection[];
+  /** A saved server's id, or `NEW_SERVER`. */
+  selected: string;
+  onSelect: (selected: string) => void;
+  onSave: (server: SavedServer) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  onConnected: (connection: Connection) => void;
+  onOpen: (sessionId: number) => void;
+  onDisconnect: (sessionId: number) => void;
+  /** Back to the open connections, when there are any. */
+  onBack?: () => void;
+}
+
+/** The start screen: saved servers on the left, the selected one on the right, ready to connect. */
+export function ServerManager({
+  servers,
+  storageError,
+  connections,
+  selected,
+  onSelect,
+  onSave,
+  onRemove,
+  onConnected,
+  onOpen,
+  onDisconnect,
+  onBack,
+}: Props) {
+  const server = servers.find((candidate) => candidate.id === selected) ?? null;
+  const connectionOf = (id: string) => connections.find((connection) => connection.serverId === id);
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 items-center justify-center px-4 pt-10 pb-4">
+      {/* The title bar is hidden on macOS; this strip keeps the window draggable. */}
+      <div data-tauri-drag-region className="fixed inset-x-0 top-0 h-10" />
+
+      <div className="card flex h-full max-h-[560px] w-full max-w-[860px] overflow-hidden rounded-[22px]">
+        <aside aria-label="Saved servers" className="flex w-[250px] shrink-0 flex-col border-r border-(--line) p-3">
+          <div className="mb-2 flex items-center gap-2 px-1.5">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-[15px] font-semibold">Servers</h1>
+              <p className="text-[11px] text-(--muted)">Transferry</p>
+            </div>
+            <button
+              type="button"
+              aria-label="New server"
+              title="New server"
+              onClick={() => onSelect(NEW_SERVER)}
+              className="pill w-8 justify-center p-0 text-(--accent) hover:bg-(--hover)"
+            >
+              <PlusIcon />
+            </button>
+          </div>
+
+          <ul className="-mx-0.5 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-0.5">
+            {servers.map((candidate) => (
+              <li key={candidate.id}>
+                <button
+                  type="button"
+                  aria-current={candidate.id === selected}
+                  onClick={() => onSelect(candidate.id)}
+                  onDoubleClick={() => {
+                    const connection = connectionOf(candidate.id);
+                    if (connection) onOpen(connection.session.id);
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left ${
+                    candidate.id === selected ? "bg-(--accent-soft)" : "hover:bg-(--hover)"
+                  }`}
+                >
+                  <ServerIcon size={18} className="shrink-0 text-(--accent)" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium">{candidate.name || candidate.host}</span>
+                    <span className="block truncate text-[11px] text-(--muted)">{address(candidate)}</span>
+                  </span>
+                  {connectionOf(candidate.id) && (
+                    <span role="img" aria-label="Connected" className="size-2 shrink-0 rounded-full bg-green-600" />
+                  )}
+                </button>
+              </li>
+            ))}
+            {selected === NEW_SERVER && (
+              <li className="flex items-center gap-2.5 rounded-[10px] bg-(--accent-soft) p-2 text-[13px] font-medium">
+                <PlusIcon size={18} className="shrink-0 text-(--accent)" />
+                New server
+              </li>
+            )}
+            {servers.length === 0 && selected !== NEW_SERVER && (
+              <li className="px-2 py-1 text-xs text-(--muted)">No saved servers yet.</li>
+            )}
+          </ul>
+
+          {onBack && (
+            <button type="button" onClick={onBack} className="pill glass mt-2 w-full justify-center">
+              <ArrowLeftIcon size={14} />
+              Back to files
+            </button>
+          )}
+        </aside>
+
+        <ServerDetails
+          // A fresh form for every selection, so edits never carry over to another server.
+          key={selected}
+          server={server}
+          connection={server ? connectionOf(server.id) : undefined}
+          storageError={storageError}
+          onSave={onSave}
+          onRemove={async (id) => {
+            await onRemove(id);
+            onSelect(NEW_SERVER);
+          }}
+          onCreated={onSelect}
+          onConnected={onConnected}
+          onOpen={onOpen}
+          onDisconnect={onDisconnect}
+        />
+      </div>
+    </div>
+  );
+}
+
+const address = (server: { username: string; host: string; port: number }) =>
+  `${server.username}@${server.host}${server.port === 22 ? "" : `:${server.port}`}`;
+
+interface Fields {
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+}
+
+function ServerDetails({
+  server,
+  connection,
+  storageError,
+  onSave,
+  onRemove,
+  onCreated,
+  onConnected,
+  onOpen,
+  onDisconnect,
+}: {
+  server: SavedServer | null;
+  connection: Connection | undefined;
+  storageError: string | null;
+  onSave: (server: SavedServer) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  onCreated: (id: string) => void;
+  onConnected: (connection: Connection) => void;
+  onOpen: (sessionId: number) => void;
+  onDisconnect: (sessionId: number) => void;
+}) {
+  const [fields, setFields] = useState<Fields>(
+    server
+      ? { name: server.name, host: server.host, port: server.port, username: server.username }
+      : { name: "", host: "", port: 22, username: "" },
+  );
+  const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(true);
+  const [error, setError] = useState<CommandError | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+
+  const isNew = server === null;
+  const dirty =
+    server !== null &&
+    (fields.name !== server.name ||
+      fields.host !== server.host ||
+      fields.port !== server.port ||
+      fields.username !== server.username);
+  const complete = fields.host.trim() !== "" && fields.username.trim() !== "" && fields.port > 0;
+  const title = fields.name.trim() || fields.host.trim();
+  const toSaved = (id: string): SavedServer => ({
+    id,
+    name: fields.name.trim(),
+    host: fields.host.trim(),
+    port: fields.port,
+    username: fields.username.trim(),
+  });
+
+  async function run(task: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+    } catch (caught) {
+      setError(isCommandError(caught) ? caught : { kind: "other", message: String(caught) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const connect = (confirmed: Pick<ConnectRequest, "trustedFingerprint" | "replaceFingerprint"> = {}) =>
+    run(async () => {
+      const saved = toSaved(server?.id ?? crypto.randomUUID());
+      const session = await api.connect({
+        host: saved.host,
+        port: saved.port,
+        username: saved.username,
+        password,
+        ...confirmed,
+      });
+      // Saved only once the details are known to work, so typos do not end up in the list.
+      const keep = isNew ? remember : dirty;
+      if (keep) await onSave(saved);
+      onConnected({ session, serverId: isNew && !remember ? null : saved.id, title: title || saved.host });
+    });
+
+  const save = () =>
+    run(async () => {
+      const saved = toSaved(server?.id ?? crypto.randomUUID());
+      await onSave(saved);
+      if (isNew) onCreated(saved.id);
+    });
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (connection) onOpen(connection.session.id);
+    else void connect();
+  }
+
+  const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setFields({ ...fields, [key]: value });
+  const host = fields.port === 22 ? fields.host : `${fields.host}:${fields.port}`;
+  const asksAboutHostKey = error?.kind === "unknown_host_key" || error?.kind === "host_key_changed";
+  const shownError = (asksAboutHostKey ? null : error?.message) ?? storageError;
+
+  return (
+    <form onSubmit={submit} aria-labelledby="server-title" className="flex min-w-0 flex-1 flex-col gap-3 p-6">
+      <div className="mb-1">
+        <h2 id="server-title" className="truncate text-[17px] font-semibold">
+          {isNew ? "New server" : title || "Unnamed server"}
+        </h2>
+        <p className="text-[13px] text-(--muted)">
+          {connection ? "Connected." : isNew ? "Connect to an SFTP server." : "SFTP server."}
+        </p>
+      </div>
+
+      <Input
+        label="Name"
+        placeholder={fields.host || "Optional"}
+        value={fields.name}
+        onChange={(event) => set("name", event.target.value)}
+      />
+      <div className="flex gap-2">
+        <Input
+          label="Host"
+          className="flex-1"
+          required
+          autoFocus={isNew}
+          placeholder="example.com"
+          value={fields.host}
+          onChange={(event) => set("host", event.target.value)}
+        />
+        <Input
+          label="Port"
+          className="w-[80px]"
+          type="number"
+          min={1}
+          max={65535}
+          required
+          value={String(fields.port)}
+          onChange={(event) => set("port", Number(event.target.value))}
+        />
+      </div>
+      <Input
+        label="Username"
+        required
+        autoComplete="username"
+        value={fields.username}
+        onChange={(event) => set("username", event.target.value)}
+      />
+      {!connection && (
+        <Input
+          label="Password"
+          type="password"
+          autoComplete="current-password"
+          autoFocus={!isNew}
+          hint="Not saved. You enter it for every connection until passwords are kept in the keychain."
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+        />
+      )}
+      {isNew && (
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+          Add to saved servers
+        </label>
+      )}
+
+      {shownError && (
+        <p role="alert" className="rounded-[10px] bg-red-500/10 p-3 text-[13px] wrap-anywhere text-(--danger)">
+          {shownError}
+        </p>
+      )}
+
+      <div className="flex-1" />
+
+      <div className="flex items-center gap-2">
+        {server &&
+          (confirmingRemove ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void run(() => onRemove(server.id))}
+                className="pill h-[30px] border border-red-700/45 text-(--danger) hover:bg-red-500/10"
+              >
+                Remove “{title}”
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingRemove(false)}
+                className="pill h-[30px] hover:bg-(--hover)"
+              >
+                Keep
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={connection !== undefined}
+              title={connection ? "Disconnect before removing this server" : undefined}
+              onClick={() => setConfirmingRemove(true)}
+              className="pill h-[30px] text-(--danger) hover:bg-red-500/10 disabled:opacity-40"
+            >
+              Remove
+            </button>
+          ))}
+        <span className="flex-1" />
+        {(isNew || dirty) && (
+          <button
+            type="button"
+            disabled={busy || !complete}
+            onClick={() => void save()}
+            className="pill h-[30px] bg-(--hover) hover:bg-(--line) disabled:opacity-50"
+          >
+            Save
+          </button>
+        )}
+        {connection ? (
+          <>
+            <button
+              type="button"
+              onClick={() => onDisconnect(connection.session.id)}
+              className="pill h-[30px] bg-(--hover) hover:bg-(--line)"
+            >
+              Disconnect
+            </button>
+            <button type="submit" className="pill h-[30px] bg-(--accent) px-3.5 text-white hover:bg-(--accent-hover)">
+              Open
+            </button>
+          </>
+        ) : (
+          <button
+            type="submit"
+            disabled={busy || !complete}
+            className="pill h-[30px] bg-(--accent) px-3.5 text-white hover:bg-(--accent-hover) disabled:opacity-50"
+          >
+            {busy ? "Connecting…" : "Connect"}
+          </button>
+        )}
+      </div>
+
+      {error?.kind === "unknown_host_key" && (
+        <UnknownHostPrompt
+          host={host}
+          fingerprint={error.fingerprint}
+          onTrust={() => void connect({ trustedFingerprint: error.fingerprint })}
+          onCancel={() => setError(null)}
+        />
+      )}
+      {error?.kind === "host_key_changed" && (
+        <ChangedHostKeyPrompt
+          host={host}
+          error={error}
+          onReplace={() => void connect({ replaceFingerprint: error.fingerprint })}
+          onCancel={() => setError(null)}
+        />
+      )}
+    </form>
+  );
+}
+
+function Input({
+  label,
+  hint,
+  className,
+  ...props
+}: { label: string; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <label className={`flex flex-col gap-1 text-xs text-(--muted) ${className ?? ""}`}>
+      {label}
+      <input
+        {...props}
+        className="h-[30px] rounded-lg border border-(--line) bg-white/85 px-2.5 text-[13px] text-(--text) outline-none focus:border-(--accent) focus:ring-2 focus:ring-(--accent)/30 dark:bg-white/5"
+      />
+      {hint && <span className="text-[11px] text-(--faint)">{hint}</span>}
+    </label>
+  );
+}

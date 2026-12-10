@@ -107,6 +107,34 @@ export const WarningIcon = (props: IconProps) => (
   </Icon>
 );
 
+export const SidebarIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <rect x="3" y="4" width="18" height="16" rx="3" />
+    <path d="M9 4v16" />
+  </Icon>
+);
+
+export const PlusIcon = (props: IconProps) => (
+  <Icon strokeWidth={2} {...props}>
+    <path d="M12 5v14M5 12h14" />
+  </Icon>
+);
+
+export const PowerIcon = (props: IconProps) => (
+  <Icon strokeWidth={2} {...props}>
+    <path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0" />
+  </Icon>
+);
+
+export const ServersIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+    <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+    <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+    <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+  </Icon>
+);
+
 export const NewFolderIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
