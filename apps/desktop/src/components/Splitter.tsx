@@ -14,11 +14,8 @@ interface Props {
   onChange: (value: number) => void;
   /** On double-click, back to the default size. */
   onReset?: () => void;
-  /**
-   * `handle` draws a short grip in the middle; `line` draws a hairline along the whole handle,
-   * for a handle with other controls on top of it.
-   */
-  look?: "handle" | "line";
+  /** `none` for a handle that draws its own line around the controls on top of it. */
+  look?: "handle" | "none";
   className?: string;
 }
 
@@ -98,18 +95,14 @@ export function Splitter({
         vertical ? "cursor-col-resize" : "cursor-row-resize"
       } ${className}`}
     >
-      <span
-        aria-hidden="true"
-        className={`rounded-full transition-colors ${
-          look === "line"
-            ? `bg-(--line) group-hover:bg-(--accent)/50 group-focus-visible:bg-(--accent) group-active:bg-(--accent) ${
-                vertical ? "h-full w-0.5" : "h-0.5 w-full"
-              }`
-            : `bg-(--faint)/50 group-hover:bg-(--accent)/60 group-focus-visible:bg-(--accent) group-active:bg-(--accent) ${
-                vertical ? "h-10 w-1" : "h-1 w-10"
-              }`
-        }`}
-      />
+      {look === "handle" && (
+        <span
+          aria-hidden="true"
+          className={`rounded-full bg-(--faint)/50 transition-colors group-hover:bg-(--accent)/60 group-focus-visible:bg-(--accent) group-active:bg-(--accent) ${
+            vertical ? "h-10 w-1" : "h-1 w-10"
+          }`}
+        />
+      )}
     </div>
   );
 }

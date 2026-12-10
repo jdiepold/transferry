@@ -349,8 +349,8 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
                 onCommand={(command) => runCommand("local", command)}
               />
             </div>
-            <div className="relative flex w-11 shrink-0 flex-col items-center justify-center gap-2.5">
-              {/* The gap between the panes is the handle; the buttons sit on top of it. */}
+            <div className="group/divider relative flex w-11 shrink-0 flex-col items-center gap-2.5">
+              {/* The gap between the panes is the handle; the buttons sit on top of it, between two halves of the line. */}
               <Splitter
                 orientation="vertical"
                 label="Resize local and server files"
@@ -358,12 +358,13 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
                 min={20}
                 max={80}
                 step={5}
-                look="line"
+                look="none"
                 perPixel={() => 100 / Math.max(1, (panesRef.current?.clientWidth ?? 1) - 44)}
                 onChange={setLocalShare}
                 onReset={() => setLocalShare(DEFAULT_LOCAL_SHARE)}
                 className="absolute inset-0"
               />
+              <DividerLine />
               <button
                 type="button"
                 aria-label="Upload selection"
@@ -384,6 +385,7 @@ export function Workspace({ session, title, active, sidebarOpen, onShowSidebar }
               >
                 <ArrowLeftIcon />
               </button>
+              <DividerLine />
             </div>
           </>
         )}
@@ -517,6 +519,13 @@ function HistoryButtons({ directory }: { directory: Directory }) {
     </div>
   );
 }
+
+const DividerLine = () => (
+  <span
+    aria-hidden="true"
+    className="pointer-events-none w-0.5 flex-1 rounded-full bg-(--line) transition-colors group-has-[[role=separator]:focus-visible]/divider:bg-(--accent) group-hover/divider:bg-(--accent)/50"
+  />
+);
 
 const SHOWN_CRUMBS = 4;
 
