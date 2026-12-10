@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   api,
   type CommandError,
@@ -24,6 +24,10 @@ interface Props {
   /** A saved server's id, or `NEW_SERVER`. */
   selected: string;
   onSelect: (selected: string) => void;
+  /** Set by a double-click on a saved server, here or in the sidebar. */
+  connectRequest: { serverId: string } | null;
+  onConnectTo: (serverId: string) => void;
+  onConnectRequestHandled: () => void;
   onSave: (server: SavedServer) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onConnected: (connection: Connection) => void;
@@ -40,6 +44,9 @@ export function ServerManager({
   connections,
   selected,
   onSelect,
+  connectRequest,
+  onConnectTo,
+  onConnectRequestHandled,
   onSave,
   onRemove,
   onConnected,
@@ -83,6 +90,7 @@ export function ServerManager({
                   onDoubleClick={() => {
                     const connection = connectionOf(candidate.id);
                     if (connection) onOpen(connection.session.id);
+                    else onConnectTo(candidate.id);
                   }}
                   className={`flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left ${
                     candidate.id === selected ? "bg-(--accent-soft)" : "hover:bg-(--hover)"
@@ -124,6 +132,8 @@ export function ServerManager({
           server={server}
           connection={server ? connectionOf(server.id) : undefined}
           storageError={storageError}
+          connectRequest={connectRequest?.serverId === server?.id ? connectRequest : null}
+          onConnectRequestHandled={onConnectRequestHandled}
           onSave={onSave}
           onRemove={async (id) => {
             await onRemove(id);
@@ -153,6 +163,8 @@ function ServerDetails({
   server,
   connection,
   storageError,
+  connectRequest,
+  onConnectRequestHandled,
   onSave,
   onRemove,
   onCreated,
@@ -163,6 +175,8 @@ function ServerDetails({
   server: SavedServer | null;
   connection: Connection | undefined;
   storageError: string | null;
+  connectRequest: { serverId: string } | null;
+  onConnectRequestHandled: () => void;
   onSave: (server: SavedServer) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onCreated: (id: string) => void;
@@ -271,6 +285,17 @@ function ServerDetails({
       await onSave(saved);
       if (isNew) onCreated(saved.id);
     });
+
+  // Without a saved password there is nothing to connect with yet; the password field has the focus instead.
+  const canConnectRightAway = passwordSaved && savePassword && !connection;
+  const handledRequest = useRef<{ serverId: string } | null>(null);
+  useEffect(() => {
+    // The ref keeps React's development double-run of effects from connecting twice.
+    if (!connectRequest || connectRequest === handledRequest.current) return;
+    handledRequest.current = connectRequest;
+    onConnectRequestHandled();
+    if (canConnectRightAway && complete && !busy) void connect();
+  });
 
   function submit(event: FormEvent) {
     event.preventDefault();

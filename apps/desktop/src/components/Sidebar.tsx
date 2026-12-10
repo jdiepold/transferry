@@ -14,7 +14,7 @@ interface Props {
   servers: SavedServer[];
   onActivate: (sessionId: number) => void;
   onDisconnect: (sessionId: number) => void;
-  /** Opens the server manager with this saved server selected, to connect to it. */
+  /** Opens the server manager with this saved server selected and connects, if its password is saved. */
   onConnectTo: (serverId: string) => void;
   onOpenManager: () => void;
   onCollapse: () => void;

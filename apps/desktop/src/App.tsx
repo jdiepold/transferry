@@ -14,6 +14,8 @@ export function App() {
   const [activeId, setActiveId] = useState<number | null>(null);
   const [showManager, setShowManager] = useState(true);
   const [managerSelection, setManagerSelection] = useState<string | null>(null);
+  // A new object for every request, so asking again for the same server connects again.
+  const [connectRequest, setConnectRequest] = useState<{ serverId: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = usePersistentState("layout.sidebarOpen", true);
 
   const active = connections.find((connection) => connection.session.id === activeId);
@@ -43,6 +45,12 @@ export function App() {
     setShowManager(true);
   }
 
+  /** Selects the server and connects right away when the keychain holds what it needs. */
+  function connectTo(serverId: string) {
+    openManager(serverId);
+    setConnectRequest({ serverId });
+  }
+
   async function disconnect(sessionId: number) {
     const remaining = connections.filter((connection) => connection.session.id !== sessionId);
     setConnections(remaining);
@@ -64,7 +72,7 @@ export function App() {
           servers={servers.servers}
           onActivate={activate}
           onDisconnect={(sessionId) => void disconnect(sessionId)}
-          onConnectTo={openManager}
+          onConnectTo={connectTo}
           onOpenManager={() => openManager()}
           onCollapse={() => setSidebarOpen(false)}
         />
@@ -90,6 +98,9 @@ export function App() {
           connections={connections}
           selected={selected}
           onSelect={setManagerSelection}
+          connectRequest={connectRequest}
+          onConnectTo={connectTo}
+          onConnectRequestHandled={() => setConnectRequest(null)}
           onSave={servers.save}
           onRemove={async (id) => {
             await servers.remove(id);
