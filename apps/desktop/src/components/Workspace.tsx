@@ -26,6 +26,7 @@ import {
   SidebarIcon,
   UploadIcon,
 } from "./Icons";
+import { chooseLocalFolder, LocalPlaces } from "./LocalPlaces";
 import { isMac, isShortcut, sidebarShortcut, TRAFFIC_LIGHT_INSET } from "./layout";
 import { Splitter } from "./Splitter";
 import { TransferList } from "./TransferList";
@@ -261,17 +262,25 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
   const openMenu = (pane: PaneId) => (entry: DirEntry | null, x: number, y: number) =>
     setMenu({ pane, onEntry: entry !== null, x, y });
 
+  const openLocal = local.open;
   useEffect(() => {
     if (!active) return;
-    const toggle = (event: KeyboardEvent) => {
+    const onKeyDown = (event: KeyboardEvent) => {
       if (isShortcut(event, "l")) {
         event.preventDefault();
         setShowLocal((shown) => !shown);
+      } else if (isShortcut(event, "o")) {
+        event.preventDefault();
+        void chooseLocalFolder(localPath).then((folder) => {
+          if (!folder) return;
+          openLocal(folder);
+          setShowLocal(true);
+        });
       }
     };
-    window.addEventListener("keydown", toggle);
-    return () => window.removeEventListener("keydown", toggle);
-  }, [active]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, localPath, openLocal]);
 
   // With the sidebar hidden, the toolbar makes room for the window buttons and gets the button to bring it back.
   const sidebarToggle = !sidebarOpen && (
@@ -366,6 +375,7 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
             <div className="flex min-w-[220px] flex-col gap-2.5" style={{ flex: `${localShare} 1 0` }}>
               <div data-tauri-drag-region className="flex items-center gap-2">
                 <HistoryButtons directory={local} />
+                <LocalPlaces current={localPath} onOpen={local.open} onError={setNotice} />
                 <Breadcrumbs label={thisComputer} crumbs={local.listing?.crumbs ?? []} onOpen={local.open} />
               </div>
               <FilePane
