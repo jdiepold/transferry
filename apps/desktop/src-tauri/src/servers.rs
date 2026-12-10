@@ -10,7 +10,8 @@ use crate::error::CommandError;
 const FILE_NAME: &str = "servers.json";
 const FILE_VERSION: u32 = 1;
 
-/// A server in the server manager. Secrets never go in here; see ADR 0003.
+/// A server in the server manager. Secrets never go in here, only whether the keychain holds one; see ADR 0003
+/// and ADR 0004.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedServer {
@@ -19,6 +20,8 @@ pub struct SavedServer {
     pub host: String,
     pub port: u16,
     pub username: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub password_saved: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -104,6 +107,7 @@ mod tests {
             host: "example.com".into(),
             port: 22,
             username: "alice".into(),
+            password_saved: id == "a",
         }
     }
 
@@ -125,6 +129,21 @@ mod tests {
         write_servers(&path, vec![server("c")]).unwrap();
         assert_eq!(read_servers(&path).unwrap(), vec![server("c")]);
         assert!(!path.with_extension("json.partial").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_servers_saved_before_passwords_were_kept() {
+        let dir = scratch_dir("older");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        fs::write(
+            &path,
+            r#"{"version": 1, "servers": [{"id": "b", "name": "Server b", "host": "example.com", "port": 22, "username": "alice"}]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(read_servers(&path).unwrap(), vec![server("b")]);
         fs::remove_dir_all(dir).unwrap();
     }
 

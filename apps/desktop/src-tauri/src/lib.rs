@@ -2,11 +2,13 @@ mod activity;
 mod error;
 mod files;
 mod local;
+mod secrets;
 mod servers;
 mod sessions;
 mod transfers;
 
 use activity::ActivityLog;
+use secrets::Secrets;
 use sessions::Sessions;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -16,6 +18,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Sessions::default())
         .manage(ActivityLog::default())
+        .manage(Secrets::default())
         .invoke_handler(tauri::generate_handler![
             sessions::connect,
             sessions::disconnect,
@@ -23,6 +26,8 @@ pub fn run() {
             local::list_local_directory,
             servers::list_servers,
             servers::save_servers,
+            secrets::save_password,
+            secrets::forget_secrets,
             files::create_remote_directory,
             files::create_remote_file,
             files::rename_remote,

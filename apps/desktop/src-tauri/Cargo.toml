@@ -26,6 +26,19 @@ tauri-plugin-dialog.workspace = true
 tauri-plugin-opener.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 trash.workspace = true
+keyring-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
+
+[dev-dependencies]
+keyring-core = { workspace = true, features = ["sample"] }
 
 [lints]
 workspace = true

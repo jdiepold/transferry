@@ -29,20 +29,24 @@ export interface ConnectRequest {
   host: string;
   port: number;
   username: string;
-  password: string;
+  /** Leave out to use the password the keychain holds for `serverId`. */
+  password?: string;
+  serverId?: string;
   /** Set after the user confirmed an unknown host key. */
   trustedFingerprint?: string;
   /** Set after the user confirmed replacing a changed host key. */
   replaceFingerprint?: string;
 }
 
-/** A server in the server manager. Passwords are never part of it. */
+/** A server in the server manager. Passwords are never part of it, they live in the system keychain. */
 export interface SavedServer {
   id: string;
   name: string;
   host: string;
   port: number;
   username: string;
+  /** Whether the keychain holds this server's password. */
+  passwordSaved?: boolean;
 }
 
 export interface Session {
@@ -64,6 +68,7 @@ export interface CommandError {
     | "host_key_changed"
     | "host_key"
     | "authentication"
+    | "password_required"
     | "not_found"
     | "already_exists"
     | "permission_denied"
@@ -119,6 +124,9 @@ export const api = {
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
   listServers: () => invoke<SavedServer[]>("list_servers"),
   saveServers: (servers: SavedServer[]) => invoke<void>("save_servers", { servers }),
+  /** Stores the password in the system keychain. It is never handed back to the frontend. */
+  savePassword: (serverId: string, password: string) => invoke<void>("save_password", { serverId, password }),
+  forgetSecrets: (serverId: string) => invoke<void>("forget_secrets", { serverId }),
   listDirectory: (sessionId: number, path: string) => invoke<DirEntry[]>("list_directory", { sessionId, path }),
   /**
    * The home folder when `path` is not given. With `nearest`, a folder that no longer exists falls back to its
