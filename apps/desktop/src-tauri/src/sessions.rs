@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -7,12 +8,15 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
 use transferry_core::{Backend, EntryKind, Metadata, RemotePath};
-use transferry_sftp::{Auth, SftpBackend, SftpConfig};
+use transferry_sftp::{
+    Auth, SftpBackend, SftpConfig, agent_socket, default_ssh_config, expand_home, key_needs_passphrase, ssh_config_for,
+};
 use transferry_transfer::Transfers;
 
 use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
 use crate::secrets::{Secret, Secrets};
+use crate::servers::AuthMethod;
 
 pub type SessionId = u32;
 
@@ -51,8 +55,17 @@ pub struct ConnectRequest {
     host: String,
     port: u16,
     username: String,
+    #[serde(default)]
+    auth: AuthMethod,
     /// `None` to use the password the keychain holds for `server_id`.
     password: Option<String>,
+    /// The private key for `AuthMethod::KeyFile`. `~/` stands for the home folder.
+    key_file: Option<String>,
+    /// The agent for `AuthMethod::Agent`, written like `IdentityAgent`. `None` takes the one
+    /// `~/.ssh/config` names for the host, else `SSH_AUTH_SOCK`.
+    agent_socket: Option<String>,
+    /// `None` to use the passphrase the keychain holds for `server_id`, if the key is encrypted.
+    passphrase: Option<String>,
     server_id: Option<String>,
     trusted_fingerprint: Option<String>,
     replace_fingerprint: Option<String>,
@@ -114,15 +127,40 @@ pub async fn connect(
         .record(&app);
     let started = Instant::now();
     let connected = async {
-        let password = match request.password {
-            Some(password) => password,
-            None => saved_password(&app, request.server_id).await?,
+        let auth = match request.auth {
+            AuthMethod::KeyFile => {
+                let key_file = request
+                    .key_file
+                    .ok_or_else(|| CommandError::other("Choose a key file to connect."))?;
+                let path =
+                    expand_home(&key_file).ok_or_else(|| CommandError::other("could not find the home directory"))?;
+                let passphrase = match request.passphrase {
+                    Some(passphrase) => Some(passphrase),
+                    None => saved_passphrase(&app, request.server_id, &path).await?,
+                };
+                Auth::PrivateKey { path, passphrase }
+            }
+            AuthMethod::Agent => {
+                let identity_agent = match request.agent_socket.filter(|socket| !socket.trim().is_empty()) {
+                    Some(socket) => Some(socket),
+                    None => configured_identity_agent(&request.host).await?,
+                };
+                Auth::Agent {
+                    socket: identity_agent.as_deref().map(agent_socket).transpose()?.flatten(),
+                }
+            }
+            AuthMethod::Password => Auth::Password(match request.password {
+                Some(password) => password,
+                None => saved_secret(&app, request.server_id, Secret::Password)
+                    .await?
+                    .ok_or_else(|| CommandError::password_required("Enter the password to connect."))?,
+            }),
         };
         let backend = SftpBackend::connect(SftpConfig {
             host: request.host,
             port: request.port,
             username: request.username,
-            auth: Auth::Password(password),
+            auth,
             known_hosts,
             trusted_fingerprint: request.trusted_fingerprint,
             replace_fingerprint: request.replace_fingerprint,
@@ -168,15 +206,50 @@ pub async fn connect(
     Ok(SessionInfo { id, label, home })
 }
 
-async fn saved_password(app: &AppHandle, server_id: Option<String>) -> Result<String, CommandError> {
-    let server_id = server_id.ok_or_else(|| CommandError::password_required("Enter a password to connect."))?;
+/// `None` when the key needs no passphrase; reads the keychain only for an encrypted key.
+async fn saved_passphrase(
+    app: &AppHandle,
+    server_id: Option<String>,
+    key_file: &Path,
+) -> Result<Option<String>, CommandError> {
+    if !key_needs_passphrase(key_file)? {
+        return Ok(None);
+    }
+    let passphrase = saved_secret(app, server_id, Secret::Passphrase).await?.ok_or_else(|| {
+        CommandError::passphrase_required(format!("Enter the passphrase of {} to connect.", key_file.display()))
+    })?;
+    Ok(Some(passphrase))
+}
+
+/// The `IdentityAgent` that `~/.ssh/config` sets for `host`, e.g. under `Host *`. Apps started from
+/// the Finder only see the system agent in `SSH_AUTH_SOCK`, so this is how a password manager's
+/// agent is found.
+async fn configured_identity_agent(host: &str) -> Result<Option<String>, CommandError> {
+    let Some(path) = default_ssh_config() else {
+        return Ok(None);
+    };
+    let host = host.to_owned();
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        ssh_config_for(&path, &host).map_err(|error| CommandError::other(format!("{}: {error}", path.display())))
+    })
+    .await
+    .map_err(|error| CommandError::other(error.to_string()))??;
+    Ok(resolved.identity_agent)
+}
+
+/// A connection without a saved server has nothing stored, which is `None` as well.
+async fn saved_secret(
+    app: &AppHandle,
+    server_id: Option<String>,
+    secret: Secret,
+) -> Result<Option<String>, CommandError> {
+    let Some(server_id) = server_id else {
+        return Ok(None);
+    };
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || app.state::<Secrets>().get(&server_id, Secret::Password))
+    tauri::async_runtime::spawn_blocking(move || app.state::<Secrets>().get(&server_id, secret))
         .await
-        .map_err(|error| CommandError::other(error.to_string()))??
-        .ok_or_else(|| {
-            CommandError::password_required("The keychain holds no password for this server. Enter it to connect.")
-        })
+        .map_err(|error| CommandError::other(error.to_string()))?
 }
 
 #[tauri::command]

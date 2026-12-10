@@ -5,7 +5,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use transferry_core::{Backend, EntryKind, Error, RemotePath};
-use transferry_sftp::{Auth, SftpBackend, SftpConfig};
+use transferry_sftp::{
+    Auth, SftpBackend, SftpConfig, SshHost, agent_socket, default_ssh_config, expand_home, key_needs_passphrase,
+    ssh_config_for,
+};
 use transferry_transfer::{OnConflict, Transfer, TransferEvent, Transfers};
 use url::Url;
 
@@ -16,6 +19,10 @@ struct Cli {
     /// Private key used instead of a password.
     #[arg(short, long, global = true)]
     identity: Option<PathBuf>,
+
+    /// Sign in with the keys of the running SSH agent.
+    #[arg(short = 'A', long, global = true, conflicts_with = "identity")]
+    agent: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -162,15 +169,41 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
     if url.scheme() != "sftp" {
         bail!("unsupported scheme {}://, only sftp:// is available yet", url.scheme());
     }
-    let host = url.host_str().context("the URL needs a host")?.to_owned();
-    let username = match url.username() {
-        "" => std::env::var("USER").context("the URL needs a user, e.g. sftp://user@host/")?,
-        user => user.to_owned(),
+    let alias = url.host_str().context("the URL needs a host")?;
+    // ~/.ssh/config fills in what the URL leaves out, as with `ssh`.
+    let ssh_host = match default_ssh_config() {
+        Some(path) => ssh_config_for(&path, alias).with_context(|| format!("could not read {}", path.display()))?,
+        None => SshHost::default(),
     };
-    let auth = match &cli.identity {
+    let host = ssh_host.host_name.unwrap_or_else(|| alias.to_owned());
+    let username = match (url.username(), ssh_host.user) {
+        ("", Some(user)) => user,
+        ("", None) => std::env::var("USER").context("the URL needs a user, e.g. sftp://user@host/")?,
+        (user, _) => user.to_owned(),
+    };
+    let port = url.port().or(ssh_host.port).unwrap_or(22);
+    let identity = match (&cli.identity, ssh_host.identity_file) {
+        (Some(path), _) => Some(path.clone()),
+        (None, Some(file)) if !cli.agent => Some(expand_home(&file).context("could not find the home directory")?),
+        _ => None,
+    };
+    let auth = match identity {
+        _ if cli.agent => Auth::Agent {
+            socket: match &ssh_host.identity_agent {
+                Some(value) => agent_socket(value)?,
+                None => None,
+            },
+        },
         Some(path) => Auth::PrivateKey {
-            path: path.clone(),
-            passphrase: None,
+            passphrase: if key_needs_passphrase(&path)? {
+                Some(rpassword::prompt_password(format!(
+                    "Passphrase for {}: ",
+                    path.display()
+                ))?)
+            } else {
+                None
+            },
+            path,
         },
         None => Auth::Password(match std::env::var("TRANSFERRY_PASSWORD") {
             Ok(password) => password,
@@ -178,7 +211,7 @@ async fn connect(url: &str, cli: &Cli) -> Result<(SftpBackend, RemotePath)> {
         }),
     };
     let config = SftpConfig {
-        port: url.port().unwrap_or(22),
+        port,
         host,
         username,
         auth,

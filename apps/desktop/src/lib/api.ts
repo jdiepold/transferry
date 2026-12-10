@@ -29,14 +29,39 @@ export interface ConnectRequest {
   host: string;
   port: number;
   username: string;
+  auth: AuthMethod;
   /** Leave out to use the password the keychain holds for `serverId`. */
   password?: string;
+  /** The private key for `keyFile`. `~/` stands for the home folder. */
+  keyFile?: string;
+  /** The agent for `agent`, written like `IdentityAgent`. Leave out to follow `~/.ssh/config`, else `SSH_AUTH_SOCK`. */
+  agentSocket?: string;
+  /** Leave out to use the passphrase the keychain holds for `serverId`, if the key is encrypted. */
+  passphrase?: string;
   serverId?: string;
   /** Set after the user confirmed an unknown host key. */
   trustedFingerprint?: string;
   /** Set after the user confirmed replacing a changed host key. */
   replaceFingerprint?: string;
 }
+
+/** `agent` signs in with the keys of the running SSH agent. */
+export type AuthMethod = "password" | "keyFile" | "agent";
+
+/** A `Host` of `~/.ssh/config`, with the settings `ssh <alias>` would use. */
+export interface SshConfigHost {
+  alias: string;
+  hostName: string | null;
+  user: string | null;
+  port: number | null;
+  /** As written in the config, e.g. `~/.ssh/id_ed25519`. */
+  identityFile: string | null;
+  /** As written in the config, e.g. `~/.bitwarden-ssh-agent.sock`. */
+  identityAgent: string | null;
+}
+
+/** A secret the system keychain can hold for a saved server. */
+export type Secret = "password" | "passphrase";
 
 /** A server in the server manager. Passwords are never part of it, they live in the system keychain. */
 export interface SavedServer {
@@ -45,8 +70,16 @@ export interface SavedServer {
   host: string;
   port: number;
   username: string;
+  /** `password` when left out, as in lists saved before key files were supported. */
+  auth?: AuthMethod;
+  /** Kept while another method is picked, so switching back does not lose it. */
+  keyFile?: string;
+  /** Like `IdentityAgent`; left out to follow `~/.ssh/config`, else `SSH_AUTH_SOCK`. */
+  agentSocket?: string;
   /** Whether the keychain holds this server's password. */
   passwordSaved?: boolean;
+  /** Whether the keychain holds the passphrase of this server's key file. */
+  passphraseSaved?: boolean;
 }
 
 export interface Session {
@@ -69,6 +102,7 @@ export interface CommandError {
     | "host_key"
     | "authentication"
     | "password_required"
+    | "passphrase_required"
     | "not_found"
     | "already_exists"
     | "permission_denied"
@@ -124,8 +158,10 @@ export const api = {
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
   listServers: () => invoke<SavedServer[]>("list_servers"),
   saveServers: (servers: SavedServer[]) => invoke<void>("save_servers", { servers }),
-  /** Stores the password in the system keychain. It is never handed back to the frontend. */
-  savePassword: (serverId: string, password: string) => invoke<void>("save_password", { serverId, password }),
+  listSshConfigHosts: () => invoke<SshConfigHost[]>("list_ssh_config_hosts"),
+  /** Stores the secret in the system keychain. It is never handed back to the frontend. */
+  saveSecret: (serverId: string, secret: Secret, value: string) =>
+    invoke<void>("save_secret", { serverId, secret, value }),
   forgetSecrets: (serverId: string) => invoke<void>("forget_secrets", { serverId }),
   listDirectory: (sessionId: number, path: string) => invoke<DirEntry[]>("list_directory", { sessionId, path }),
   /**
