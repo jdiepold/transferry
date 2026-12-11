@@ -223,6 +223,7 @@ export const api = {
   resumeTransfer: (sessionId: number, transfer: { direction: Direction; local: string; remote: string }) =>
     invoke<void>("resume_transfer", { sessionId, transfer }),
   cancelTransfer: (sessionId: number, id: number) => invoke<void>("cancel_transfer", { sessionId, id }),
+  cancelAllTransfers: (sessionId: number) => invoke<void>("cancel_all_transfers", { sessionId }),
   /** Updates arrive in batches, in order, at most every 100 ms per connection. */
   onTransfers: (handler: (updates: TransferUpdate[]) => void): Promise<UnlistenFn> =>
     listen<TransferUpdate[]>("transfers", (event) => handler(event.payload)),

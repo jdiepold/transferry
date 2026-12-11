@@ -160,6 +160,13 @@ pub async fn cancel_transfer(
     Ok(())
 }
 
+/// Stops every waiting and running transfer of the connection. Partial files stay, so each can be resumed.
+#[tauri::command]
+pub async fn cancel_all_transfers(session_id: SessionId, sessions: State<'_, Sessions>) -> Result<(), CommandError> {
+    sessions.get(session_id).await?.transfers.cancel_all();
+    Ok(())
+}
+
 /// How often a connection's transfers update the frontend at most. A folder of small files finishes
 /// hundreds of transfers a second, and an IPC message for each would keep the webview from responding.
 const BATCH_INTERVAL: Duration = Duration::from_millis(100);
@@ -180,12 +187,26 @@ pub fn forward_events(
         while events.recv_many(&mut batch, MAX_BATCH).await > 0 {
             let mut updates = Vec::with_capacity(batch.len());
             let mut outcomes = Vec::new();
+            let mut stopped = Vec::new();
             for event in batch.drain(..) {
                 let update = TransferUpdate::new(session_id, event);
                 if let Some(event) = activity(&mut running, &update) {
-                    outcomes.push(event.connection(&connection));
+                    let event = event.connection(&connection);
+                    if matches!(update.change, Change::Cancelled) {
+                        stopped.push(event);
+                    } else {
+                        outcomes.push(event);
+                    }
                 }
                 updates.push(update);
+            }
+            // Cancelling everything stops thousands of waiting transfers at once: one line says it all.
+            if stopped.len() > 1 {
+                outcomes.push(
+                    Event::new(Level::Info, format!("Stopped {} transfers", stopped.len())).connection(&connection),
+                );
+            } else {
+                outcomes.append(&mut stopped);
             }
             record_all(&app, outcomes);
             // Fails only while the window is closing, when nobody is listening anymore.

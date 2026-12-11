@@ -84,6 +84,8 @@ export function useTransfers(sessionId: number, onFinished: (items: TransferItem
       void api.cancelTransfer(item.sessionId, item.id);
     },
     cancel: (item: TransferItem) => void api.cancelTransfer(item.sessionId, item.id),
+    /** Stops every waiting and running transfer of this connection. */
+    cancelAll: () => void api.cancelAllTransfers(sessionId),
     /** Queues it again, continuing where it stopped. It reappears at the end of the list. */
     resume: (item: TransferItem) => {
       commit(itemsRef.current.filter((candidate) => candidate.key !== item.key));

@@ -61,6 +61,7 @@ pub fn run() {
             transfers::download,
             transfers::resume_transfer,
             transfers::cancel_transfer,
+            transfers::cancel_all_transfers,
             activity::activity_log,
             activity::clear_activity_log,
             settings::get_settings,

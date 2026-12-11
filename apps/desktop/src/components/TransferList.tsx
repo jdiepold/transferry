@@ -9,12 +9,21 @@ interface Props {
   onPause: (item: TransferItem) => void;
   onCancel: (item: TransferItem) => void;
   onResume: (item: TransferItem) => void;
+  onCancelAll: () => void;
   onClearFinished: () => void;
 }
 
 const ROW_HEIGHT = 38;
 
-export function TransferList({ className = "", items, onPause, onCancel, onResume, onClearFinished }: Props) {
+export function TransferList({
+  className = "",
+  items,
+  onPause,
+  onCancel,
+  onResume,
+  onCancelAll,
+  onClearFinished,
+}: Props) {
   if (items.length === 0) return null;
 
   const counts: Partial<Record<TransferStatus, number>> = {};
@@ -23,7 +32,8 @@ export function TransferList({ className = "", items, onPause, onCancel, onResum
     .filter((status) => counts[status])
     .map((status) => `${counts[status]} ${status}`)
     .join(" · ");
-  const hasFinished = (counts.active ?? 0) + (counts.queued ?? 0) < items.length;
+  const unfinished = (counts.active ?? 0) + (counts.queued ?? 0);
+  const hasFinished = unfinished < items.length;
 
   return (
     <section
@@ -36,6 +46,16 @@ export function TransferList({ className = "", items, onPause, onCancel, onResum
         </h2>
         <span className="text-xs text-(--muted)">{summary || "All done"}</span>
         <span className="flex-1" />
+        {unfinished > 1 && (
+          <button
+            type="button"
+            onClick={onCancelAll}
+            title="Stop every waiting and running transfer"
+            className="pill h-[26px] text-xs text-(--danger) hover:bg-(--hover)"
+          >
+            Cancel all
+          </button>
+        )}
         {hasFinished && (
           <button
             type="button"
@@ -52,7 +72,7 @@ export function TransferList({ className = "", items, onPause, onCancel, onResum
 }
 
 /** Renders only the rows in view: a download of a large folder lists tens of thousands of files. */
-function Rows({ items, onPause, onCancel, onResume }: Omit<Props, "className" | "onClearFinished">) {
+function Rows({ items, onPause, onCancel, onResume }: Omit<Props, "className" | "onCancelAll" | "onClearFinished">) {
   const list = useRef<HTMLUListElement>(null);
   const rows = useVirtualRows(list, items.length, ROW_HEIGHT);
 
@@ -72,7 +92,7 @@ function TransferRow({
   onPause,
   onCancel,
   onResume,
-}: Omit<Props, "className" | "items" | "onClearFinished"> & { item: TransferItem }) {
+}: Omit<Props, "className" | "items" | "onCancelAll" | "onClearFinished"> & { item: TransferItem }) {
   const tone =
     item.status === "failed" ? "text-(--danger)" : item.status === "done" ? "text-(--success)" : "text-(--accent)";
   const barTone =
