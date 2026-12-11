@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use transferry_core::RemotePath;
 use transferry_transfer::{OnConflict, Transfer, TransferEvent, TransferId};
 
-use crate::activity::{Event, Level, took};
+use crate::activity::{Event, Level, record_all, took};
 use crate::error::CommandError;
 use crate::sessions::{SessionId, Sessions};
 use crate::settings::SettingsStore;
@@ -160,7 +160,13 @@ pub async fn cancel_transfer(
     Ok(())
 }
 
-/// Sends the events of one connection's transfers to the frontend as `transfer` events,
+/// How often a connection's transfers update the frontend at most. A folder of small files finishes
+/// hundreds of transfers a second, and an IPC message for each would keep the webview from responding.
+const BATCH_INTERVAL: Duration = Duration::from_millis(100);
+/// Keeps one message quick to handle, e.g. right after 50,000 files were queued at once.
+const MAX_BATCH: usize = 5000;
+
+/// Sends the events of one connection's transfers to the frontend in batches, as `transfers` events,
 /// and how each one ended to the activity log.
 pub fn forward_events(
     app: AppHandle,
@@ -170,13 +176,22 @@ pub fn forward_events(
 ) {
     tauri::async_runtime::spawn(async move {
         let mut running = HashMap::new();
-        while let Some(event) = events.recv().await {
-            let update = TransferUpdate::new(session_id, event);
-            if let Some(event) = activity(&mut running, &update) {
-                event.connection(&connection).record(&app);
+        let mut batch = Vec::new();
+        while events.recv_many(&mut batch, MAX_BATCH).await > 0 {
+            let mut updates = Vec::with_capacity(batch.len());
+            let mut outcomes = Vec::new();
+            for event in batch.drain(..) {
+                let update = TransferUpdate::new(session_id, event);
+                if let Some(event) = activity(&mut running, &update) {
+                    outcomes.push(event.connection(&connection));
+                }
+                updates.push(update);
             }
+            record_all(&app, outcomes);
             // Fails only while the window is closing, when nobody is listening anymore.
-            let _ = app.emit("transfer", update);
+            let _ = app.emit("transfers", updates);
+            // Whatever arrives in the meantime goes out with the next batch.
+            tokio::time::sleep(BATCH_INTERVAL).await;
         }
     });
 }

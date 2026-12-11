@@ -72,12 +72,26 @@ impl Event {
         self
     }
 
-    /// Adds it to the log and sends it to the frontend as an `activity` event.
+    /// Adds it to the log and sends it to the frontend.
     pub fn record(self, app: &AppHandle) {
-        let entry = app.state::<ActivityLog>().push(self, SystemTime::now());
-        // Fails only while the window is closing, when nobody is listening anymore.
-        let _ = app.emit("activity", entry);
+        record_all(app, [self]);
     }
+}
+
+/// Adds them to the log and sends them to the frontend as one `activity` event, which carries a list.
+pub fn record_all(app: &AppHandle, events: impl IntoIterator<Item = Event>) {
+    let log = app.state::<ActivityLog>();
+    let mut entries: Vec<Entry> = events
+        .into_iter()
+        .map(|event| log.push(event, SystemTime::now()))
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    // The frontend keeps no more than the backend does either.
+    entries.drain(..entries.len().saturating_sub(KEPT_ENTRIES));
+    // Fails only while the window is closing, when nobody is listening anymore.
+    let _ = app.emit("activity", entries);
 }
 
 /// The most recent entries, kept in the backend so the log survives the UI showing or hiding it.

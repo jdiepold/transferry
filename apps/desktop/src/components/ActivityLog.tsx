@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { ActivityEntry, ActivityLevel } from "../lib/api";
 import { formatSize } from "../lib/format";
 import { CloseIcon } from "./Icons";
@@ -102,7 +102,8 @@ export function ActivityLog({ entries, onClear, onClose, className = "" }: Props
   );
 }
 
-function ActivityRow({ entry }: { entry: ActivityEntry }) {
+// Entries never change, so a new one re-renders only its own row.
+const ActivityRow = memo(function ActivityRow({ entry }: { entry: ActivityEntry }) {
   const marker = markers[entry.level];
   const extra = [entry.bytes !== undefined ? formatSize(entry.bytes) : null, entry.detail].filter(Boolean).join(" ");
 
@@ -121,7 +122,7 @@ function ActivityRow({ entry }: { entry: ActivityEntry }) {
       </span>
     </li>
   );
-}
+});
 
 function formatTime(milliseconds: number): string {
   return new Date(milliseconds).toLocaleTimeString(undefined, {

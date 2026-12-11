@@ -124,16 +124,16 @@ export function Workspace({ session, serverId, title, active, sidebarOpen, onSho
 
   // Refresh a pane once uploads or downloads into the folder it shows have finished.
   const reloadTimers = useRef<Partial<Record<PaneId, number>>>({});
-  const transfers = useTransfers(session.id, (item) => {
-    const pane: PaneId | null =
-      item.direction === "upload" && remoteParent(item.remote) === remotePath
-        ? "remote"
-        : item.direction === "download" && localParent(item.local) === localPath
-          ? "local"
-          : null;
-    if (!pane) return;
-    window.clearTimeout(reloadTimers.current[pane]);
-    reloadTimers.current[pane] = window.setTimeout(pane === "remote" ? remote.reload : local.reload, 300);
+  const transfers = useTransfers(session.id, (finished) => {
+    const panes = new Set<PaneId>();
+    for (const item of finished) {
+      if (item.direction === "upload" && remoteParent(item.remote) === remotePath) panes.add("remote");
+      if (item.direction === "download" && localParent(item.local) === localPath) panes.add("local");
+    }
+    for (const pane of panes) {
+      window.clearTimeout(reloadTimers.current[pane]);
+      reloadTimers.current[pane] = window.setTimeout(pane === "remote" ? remote.reload : local.reload, 300);
+    }
   });
 
   const report = (promise: Promise<unknown>) => promise.catch((caught) => setNotice(errorMessage(caught)));
