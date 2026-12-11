@@ -223,14 +223,16 @@ export const api = {
   resumeTransfer: (sessionId: number, transfer: { direction: Direction; local: string; remote: string }) =>
     invoke<void>("resume_transfer", { sessionId, transfer }),
   cancelTransfer: (sessionId: number, id: number) => invoke<void>("cancel_transfer", { sessionId, id }),
-  onTransfer: (handler: (update: TransferUpdate) => void): Promise<UnlistenFn> =>
-    listen<TransferUpdate>("transfer", (event) => handler(event.payload)),
+  cancelAllTransfers: (sessionId: number) => invoke<void>("cancel_all_transfers", { sessionId }),
+  /** Updates arrive in batches, in order, at most every 100 ms per connection. */
+  onTransfers: (handler: (updates: TransferUpdate[]) => void): Promise<UnlistenFn> =>
+    listen<TransferUpdate[]>("transfers", (event) => handler(event.payload)),
 
   /** The entries the backend still keeps, oldest first. */
   activityLog: () => invoke<ActivityEntry[]>("activity_log"),
   clearActivityLog: () => invoke<void>("clear_activity_log"),
-  onActivity: (handler: (entry: ActivityEntry) => void): Promise<UnlistenFn> =>
-    listen<ActivityEntry>("activity", (event) => handler(event.payload)),
+  onActivity: (handler: (entries: ActivityEntry[]) => void): Promise<UnlistenFn> =>
+    listen<ActivityEntry[]>("activity", (event) => handler(event.payload)),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
   openSettings: () => invoke<void>("open_settings"),

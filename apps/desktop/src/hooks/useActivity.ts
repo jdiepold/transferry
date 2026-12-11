@@ -14,8 +14,8 @@ export function useActivity() {
   useEffect(() => {
     let active = true;
     // Listen first and merge by id, so nothing between loading and listening gets lost or doubled.
-    const unlisten = api.onActivity((entry) => {
-      if (active) setEntries((current) => merge(current, [entry]));
+    const unlisten = api.onActivity((added) => {
+      if (active) setEntries((current) => merge(current, added));
     });
     void api.activityLog().then((history) => {
       if (active) setEntries((current) => merge(history, current));

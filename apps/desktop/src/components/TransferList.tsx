@@ -1,4 +1,6 @@
-import type { TransferItem } from "../hooks/useTransfers";
+import { useRef } from "react";
+import type { TransferItem, TransferStatus } from "../hooks/useTransfers";
+import { useVirtualRows } from "../hooks/useVirtualRows";
 import { formatDuration, formatSize } from "../lib/format";
 
 interface Props {
@@ -7,23 +9,31 @@ interface Props {
   onPause: (item: TransferItem) => void;
   onCancel: (item: TransferItem) => void;
   onResume: (item: TransferItem) => void;
+  onCancelAll: () => void;
   onClearFinished: () => void;
 }
 
-export function TransferList({ className = "", items, onPause, onCancel, onResume, onClearFinished }: Props) {
+const ROW_HEIGHT = 38;
+
+export function TransferList({
+  className = "",
+  items,
+  onPause,
+  onCancel,
+  onResume,
+  onCancelAll,
+  onClearFinished,
+}: Props) {
   if (items.length === 0) return null;
 
-  const count = (status: TransferItem["status"]) => items.filter((item) => item.status === status).length;
-  const summary = [
-    [count("active"), "active"],
-    [count("queued"), "queued"],
-    [count("paused"), "paused"],
-    [count("failed"), "failed"],
-  ]
-    .filter(([amount]) => amount)
-    .map(([amount, word]) => `${amount} ${word}`)
+  const counts: Partial<Record<TransferStatus, number>> = {};
+  for (const item of items) counts[item.status] = (counts[item.status] ?? 0) + 1;
+  const summary = (["active", "queued", "paused", "failed"] as const)
+    .filter((status) => counts[status])
+    .map((status) => `${counts[status]} ${status}`)
     .join(" · ");
-  const hasFinished = items.some((item) => item.status !== "active" && item.status !== "queued");
+  const unfinished = (counts.active ?? 0) + (counts.queued ?? 0);
+  const hasFinished = unfinished < items.length;
 
   return (
     <section
@@ -36,6 +46,16 @@ export function TransferList({ className = "", items, onPause, onCancel, onResum
         </h2>
         <span className="text-xs text-(--muted)">{summary || "All done"}</span>
         <span className="flex-1" />
+        {unfinished > 1 && (
+          <button
+            type="button"
+            onClick={onCancelAll}
+            title="Stop every waiting and running transfer"
+            className="pill h-[26px] text-xs text-(--danger) hover:bg-(--hover)"
+          >
+            Cancel all
+          </button>
+        )}
         {hasFinished && (
           <button
             type="button"
@@ -46,12 +66,24 @@ export function TransferList({ className = "", items, onPause, onCancel, onResum
           </button>
         )}
       </div>
-      <ul className="min-h-0 flex-1 overflow-y-auto">
-        {items.map((item) => (
-          <TransferRow key={item.key} item={item} onPause={onPause} onCancel={onCancel} onResume={onResume} />
-        ))}
-      </ul>
+      <Rows items={items} onPause={onPause} onCancel={onCancel} onResume={onResume} />
     </section>
+  );
+}
+
+/** Renders only the rows in view: a download of a large folder lists tens of thousands of files. */
+function Rows({ items, onPause, onCancel, onResume }: Omit<Props, "className" | "onCancelAll" | "onClearFinished">) {
+  const list = useRef<HTMLUListElement>(null);
+  const rows = useVirtualRows(list, items.length, ROW_HEIGHT);
+
+  return (
+    <ul ref={list} className="min-h-0 flex-1 overflow-y-auto">
+      <li role="presentation" style={{ height: rows.before }} />
+      {items.slice(rows.first, rows.last).map((item) => (
+        <TransferRow key={item.key} item={item} onPause={onPause} onCancel={onCancel} onResume={onResume} />
+      ))}
+      <li role="presentation" style={{ height: rows.after }} />
+    </ul>
   );
 }
 
@@ -60,7 +92,7 @@ function TransferRow({
   onPause,
   onCancel,
   onResume,
-}: Omit<Props, "className" | "items" | "onClearFinished"> & { item: TransferItem }) {
+}: Omit<Props, "className" | "items" | "onCancelAll" | "onClearFinished"> & { item: TransferItem }) {
   const tone =
     item.status === "failed" ? "text-(--danger)" : item.status === "done" ? "text-(--success)" : "text-(--accent)";
   const barTone =
