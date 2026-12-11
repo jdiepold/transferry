@@ -236,8 +236,8 @@ async fn limits_the_bandwidth_of_each_direction() {
     let (_, event) = outcome(&mut events, id).await;
     assert!(matches!(event, TransferEvent::Finished { .. }), "{event:?}");
     assert!(
-        started.elapsed() >= Duration::from_millis(190),
-        "600 kB at 3 MB/s took {:?}",
+        started.elapsed() >= Duration::from_millis(400),
+        "600 kB at 1 MB/s took {:?}",
         started.elapsed()
     );
     assert_eq!(std::fs::read(dir.join("file.bin")).unwrap(), data);
@@ -253,7 +253,7 @@ async fn limits_the_bandwidth_of_each_direction() {
     let (_, event) = outcome(&mut events, id).await;
     assert!(matches!(event, TransferEvent::Finished { .. }), "{event:?}");
     assert!(
-        started.elapsed() < Duration::from_millis(190),
+        started.elapsed() < Duration::from_millis(400),
         "uploads are not limited"
     );
     assert_eq!(backend.get("/copy.bin"), Some(data));
