@@ -104,11 +104,16 @@ pub async fn save_servers(servers: Vec<SavedServer>, app: AppHandle) -> Result<(
 }
 
 fn servers_file(app: &AppHandle) -> Result<PathBuf, CommandError> {
+    config_file(app, FILE_NAME)
+}
+
+/// A file in the app's config folder, e.g. `~/Library/Application Support/app.transferry.desktop/`.
+pub(crate) fn config_file(app: &AppHandle, name: &str) -> Result<PathBuf, CommandError> {
     let dir = app
         .path()
         .app_config_dir()
         .map_err(|error| CommandError::other(format!("could not find the settings folder: {error}")))?;
-    Ok(dir.join(FILE_NAME))
+    Ok(dir.join(name))
 }
 
 fn read_servers(path: &Path) -> Result<Vec<SavedServer>, CommandError> {
@@ -128,21 +133,25 @@ fn read_servers(path: &Path) -> Result<Vec<SavedServer>, CommandError> {
 }
 
 fn write_servers(path: &Path, servers: Vec<SavedServer>) -> Result<(), CommandError> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|error| file_error(dir, error))?;
-    }
     let file = ServersFile {
         version: FILE_VERSION,
         servers,
     };
     let text = serde_json::to_string_pretty(&file).map_err(|error| file_error(path, error))?;
-    // Write next to the file and rename, so a crash mid-write cannot leave a truncated list behind.
+    write_atomically(path, &text)
+}
+
+/// Writes next to the file and renames, so a crash mid-write cannot leave a truncated file behind.
+pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<(), CommandError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|error| file_error(dir, error))?;
+    }
     let partial = path.with_extension("json.partial");
     fs::write(&partial, text).map_err(|error| file_error(&partial, error))?;
     fs::rename(&partial, path).map_err(|error| file_error(path, error))
 }
 
-fn file_error(path: &Path, error: impl std::fmt::Display) -> CommandError {
+pub(crate) fn file_error(path: &Path, error: impl std::fmt::Display) -> CommandError {
     CommandError::other(format!("{}: {error}", path.display()))
 }
 

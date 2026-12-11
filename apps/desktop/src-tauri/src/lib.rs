@@ -5,22 +5,37 @@ mod local;
 mod secrets;
 mod servers;
 mod sessions;
+mod settings;
 mod transfers;
 
 use activity::ActivityLog;
 use files::Deletions;
 use secrets::Secrets;
 use sessions::Sessions;
+use settings::SettingsStore;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Sessions::default())
         .manage(ActivityLog::default())
         .manage(Secrets::default())
         .manage(Deletions::default())
+        .setup(|app| {
+            app.manage(SettingsStore::load(app.handle()));
+            Ok(())
+        });
+    // Windows and Linux keep their windows without a menu bar and open the settings with Ctrl+, in the page.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(settings::app_menu).on_menu_event(|app, event| {
+        if event.id() == settings::MENU_ID {
+            let _ = settings::open_settings_window(app);
+        }
+    });
+    builder
         .invoke_handler(tauri::generate_handler![
             sessions::connect,
             sessions::disconnect,
@@ -48,6 +63,9 @@ pub fn run() {
             transfers::cancel_transfer,
             activity::activity_log,
             activity::clear_activity_log,
+            settings::get_settings,
+            settings::update_settings,
+            settings::open_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Transferry");

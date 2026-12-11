@@ -160,6 +160,17 @@ export interface ActivityEntry {
   bytes?: number;
 }
 
+/** App-wide settings from `settings.json`. Changes apply at once; see ADR 0005. */
+export interface Settings {
+  theme: "system" | "light" | "dark";
+  /** Per connection, from 1 to 10. Applies to connections opened afterwards. */
+  concurrentTransfers: number;
+  /** Where downloads go while the local side is hidden; `null` is the system's Downloads folder. */
+  downloadFolder: string | null;
+  /** Seconds between keep-alive messages, 0 for none. Applies when connecting. */
+  keepAliveSeconds: number;
+}
+
 export const api = {
   connect: (request: ConnectRequest) => invoke<Session>("connect", { request }),
   disconnect: (sessionId: number) => invoke<void>("disconnect", { sessionId }),
@@ -206,7 +217,7 @@ export const api = {
 
   upload: (sessionId: number, localPaths: string[], remoteDir: string, onConflict: Conflict) =>
     invoke<void>("upload", { sessionId, localPaths, remoteDir, onConflict }),
-  /** Saves to the Downloads folder when `localDir` is null. */
+  /** Saves to the download folder of the settings when `localDir` is null. */
   download: (sessionId: number, remotePaths: string[], localDir: string | null, onConflict: Conflict) =>
     invoke<void>("download", { sessionId, remotePaths, localDir, onConflict }),
   resumeTransfer: (sessionId: number, transfer: { direction: Direction; local: string; remote: string }) =>
@@ -220,4 +231,9 @@ export const api = {
   clearActivityLog: () => invoke<void>("clear_activity_log"),
   onActivity: (handler: (entry: ActivityEntry) => void): Promise<UnlistenFn> =>
     listen<ActivityEntry>("activity", (event) => handler(event.payload)),
+  getSettings: () => invoke<Settings>("get_settings"),
+  updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
+  openSettings: () => invoke<void>("open_settings"),
+  onSettingsChanged: (handler: (settings: Settings) => void): Promise<UnlistenFn> =>
+    listen<Settings>("settings-changed", (event) => handler(event.payload)),
 };

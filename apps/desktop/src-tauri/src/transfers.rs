@@ -11,6 +11,7 @@ use transferry_transfer::{OnConflict, Transfer, TransferEvent, TransferId};
 use crate::activity::{Event, Level, took};
 use crate::error::CommandError;
 use crate::sessions::{SessionId, Sessions};
+use crate::settings::SettingsStore;
 
 /// What to do with files that already exist at the destination.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -77,7 +78,7 @@ pub async fn upload(
     Ok(())
 }
 
-/// Downloads into `local_dir`, or the user's Downloads folder when it is not given.
+/// Downloads into `local_dir`, or the download folder of the settings when it is not given.
 #[tauri::command]
 pub async fn download(
     session_id: SessionId,
@@ -86,9 +87,16 @@ pub async fn download(
     on_conflict: Conflict,
     app: AppHandle,
     sessions: State<'_, Sessions>,
+    settings: State<'_, SettingsStore>,
 ) -> Result<(), CommandError> {
-    let local_dir = match local_dir {
-        Some(dir) => dir,
+    let local_dir = match local_dir.or(settings.get().download_folder) {
+        Some(dir) if dir.is_dir() => dir,
+        Some(dir) => {
+            return Err(CommandError::other(format!(
+                "The download folder {} does not exist. Choose another one in Settings.",
+                dir.display()
+            )));
+        }
         None => app
             .path()
             .download_dir()
